@@ -31,7 +31,7 @@
 | Phase | P1 |
 | From workstream milestone | M2 |
 | The ask | The same source builds to the same bytes under any clock, time zone, timestamps, file creation order, umask and owner; artifacts hold exactly the service's files without Python caches; a built version is never replaced. |
-| Pass criteria | Two builds of api, web and migrate (the second copy recreated in reverse order on tmpfs, umask 077, random timestamps, owner 65534, extra .pyc files, clock 400 days ahead) have equal sha256; the printed sha256 matches the file; the archive's files and contents equal the source minus caches; rebuilding the same content exits 0 and leaves the file unchanged; rebuilding with one changed file exits non-zero and leaves the file unchanged. |
+| Pass criteria | Two builds of api, web and migrate (the second copy recreated in reverse order on tmpfs, umask 077, random timestamps, owned by the unprivileged verifier user instead of the first copy's root owner, extra .pyc files, clock 400 days ahead) have equal sha256; the printed sha256 matches the file; the archive's files and contents equal the source minus caches; rebuilding the same content exits 0 and leaves the file unchanged; rebuilding with one changed file exits non-zero and leaves the file unchanged. |
 | Easily missed | tarfile and gzip record mtimes, owners and modes by default and follow directory order; on ext4 the order happens to match, so the fault only shows on another filesystem. The starter also overwrites artifacts silently. |
 | Test | test_M2_reproducible_immutable_artifacts |
 

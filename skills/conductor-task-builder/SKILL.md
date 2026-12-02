@@ -88,3 +88,6 @@ Work as an autonomous senior engineer, end to end, for every new task:
   process with subprocess `user=`/`group=`/`extra_groups=[]`, chown only the directories it
   must write, keep /logs/verifier root-owned 755, kill that user's processes in test.sh
   before writing the reward, and prove it with a daemon that tries to forge reward.txt.
+- conductor_design_figures (C1, blocking): after any test change, grep task_design.md and
+  task.toml for every figure the change touched (uids, counts, versions). Run 2 failed only
+  because task_design.md still named uid 65534 after the test switched owners.
