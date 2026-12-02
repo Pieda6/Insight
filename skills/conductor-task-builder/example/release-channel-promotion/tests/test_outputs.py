@@ -131,6 +131,9 @@ class Store:
     def put(self, key, data):
         self.admin("PUT", "/o/" + urllib.parse.quote(key, safe="/"), data)
 
+    def delete(self, key):
+        self.admin("DELETE", "/o/" + urllib.parse.quote(key, safe="/"))
+
     def channel(self, service, channel):
         data = self.dump().get("channels/%s/%s.json" % (service, channel))
         return json.loads(data) if data is not None else None
@@ -359,7 +362,8 @@ def test_M2_publish_immutable_and_idempotent(tmp):
     """publish stores every file's blob with its content before the manifest appears; publishing
     the same content again succeeds without a change, different content for a published version
     fails and leaves it as it was; a blob already in the store under the right key but with the
-    wrong bytes is repaired; all of this also through a failing store."""
+    wrong bytes is repaired, also when the same release is published again; all of this also
+    through a failing store."""
     files = {"app.py": "print('payments')\n", "lib/fees.py": "RATE = 3\n", "static/site.css": "body{}\n"}
     with Store() as store:
         d = release_dir(tmp, "payments", "1.2.0", files)
@@ -382,6 +386,16 @@ def test_M2_publish_immutable_and_idempotent(tmp):
         store.put("blobs/" + sha(fresh["lib/fees.py"].encode()), b"truncated")
         ok(relctl(store, "publish", release_dir(tmp, "payments", "1.3.0", fresh)), "publish payments 1.3.0")
         check_registry(store.dump())
+
+        # publishing a release again restores its blobs lost or damaged since it was published
+        published = expected_manifest("payments", "1.2.0", files)["files"]
+        store.put("blobs/" + published["lib/fees.py"], b"RATE = 30\n")
+        store.delete("blobs/" + published["static/site.css"])
+        before = store.dump()["releases/payments/1.2.0.json"]
+        ok(relctl(store, "publish", d), "publishing payments 1.2.0 again after two of its blobs were lost")
+        after = store.dump()
+        assert after["releases/payments/1.2.0.json"] == before, "publishing again changed the manifest"
+        check_registry(after)
 
     # a watcher never sees a manifest before its blobs
     with Store(delay_ms=25) as store:
@@ -413,6 +427,7 @@ def test_M2_publish_immutable_and_idempotent(tmp):
             v = "1.%d.0" % i
             dirs[v] = release_dir(tmp, "ledger", v, {"app.py": "ledger %d\n" % i, "lib/x.py": "X = %d\n" % (i % 3)})
             ok(relctl(store, "publish", dirs[v]), "publish ledger %s through a failing store" % v)
+        store.put("blobs/" + sha(b"ledger 3\n"), b"ledger")
         for v in ("1.0.0", "1.3.0", "1.7.0"):
             ok(relctl(store, "publish", dirs[v]), "republish ledger %s through a failing store" % v)
         before = store.dump()["releases/ledger/1.2.0.json"]
@@ -608,8 +623,8 @@ def test_M4_ambiguous_failures_change_once(tmp):
 def test_M5_rollback_undoes_promotions_in_effect(tmp):
     """rollback returns the channel to the version it had before its latest promotion still in
     effect (a rolled-back promotion stays undone), records one rollback entry, ignores
-    precedence, and fails without a change when nothing is left to go back to; concurrent
-    rollbacks each undo one promotion."""
+    precedence, and fails without a change when nothing is left to go back to or the release it
+    would go back to is no longer intact; concurrent rollbacks each undo one promotion."""
     with Store() as store:
         for v in ("1.0.0", "1.1.0", "1.2.0", "1.3.0", "2.0.0"):
             plant(store, "web", v, {"app.py": "web %s\n" % v})
@@ -633,6 +648,27 @@ def test_M5_rollback_undoes_promotions_in_effect(tmp):
                     step, " ".join(args), summary(doc["history"]), summary(model.history)))
         st = json.loads(ok(relctl(store, "status", "web"), "status").stdout.strip().splitlines()[-1])
         assert st == {"dev": model.stack()[-1], "staging": None, "prod": None}, st
+
+        # rollback never takes a channel to a release whose blobs were lost since; once the
+        # release is published again it can
+        shop = {v: {"app.py": "shop %s\n" % v, "lib/db.py": "DB = '%s'\n" % v} for v in ("1.0.0", "1.1.0", "1.2.0")}
+        for v, files in shop.items():
+            plant(store, "shop", v, files)
+            ok(relctl(store, "promote", "shop", v, "dev"), "promote shop %s" % v)
+        for v, lose in (("1.1.0", "damage"), ("1.0.0", "delete")):
+            blob = "blobs/" + sha(shop[v]["lib/db.py"].encode())
+            if lose == "damage":
+                store.put(blob, b"DB = None\n")
+            else:
+                store.delete(blob)
+            before = store.dump()["channels/shop/dev.json"]
+            proc = relctl(store, "rollback", "shop", "dev")
+            assert proc.returncode != 0, "rollback onto shop %s, whose lib/db.py was lost, must fail" % v
+            assert store.dump()["channels/shop/dev.json"] == before, "a failed rollback changed the channel"
+            ok(relctl(store, "publish", release_dir(tmp, "shop", v, shop[v])), "publishing shop %s again" % v)
+            ok(relctl(store, "rollback", "shop", "dev"), "rollback onto shop %s once it is published again" % v)
+            assert store.channel("shop", "dev")["version"] == v
+        check_registry(store.dump())
 
     # concurrent rollbacks, through a slow shared store: each undoes exactly one promotion
     with Store(delay_ms=60, seed=4) as store:

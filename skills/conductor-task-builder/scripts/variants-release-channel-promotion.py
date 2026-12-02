@@ -70,6 +70,8 @@ V = {
  # M5 rollback
  "rollback-to-previous-entry": ([(R, "        return {\"action\": \"rollback\", \"version\": stack[-2]}", "        hist = doc[\"history\"]\n        return {\"action\": \"rollback\", \"version\": hist[-2][\"version\"]}")], ["M5"]),
  "rollback-by-precedence": ([(R, "        return {\"action\": \"rollback\", \"version\": stack[-2]}", "        older = [e['version'] for e in doc['history'] if precedence_key(e['version']) < precedence_key(doc['version'])]\n        return {\"action\": \"rollback\", \"version\": max(older, key=precedence_key)}")], ["M5"]),
+ "republish-no-restore": ([(R, "        for path, content in contents.items():\n            store_blob(manifest[\"files\"][path], content)  # restore anything lost since\n", "")], ["M2"]),
+ "rollback-no-verify": ([(R, "        verify_release(service, stack[-2])\n", "")], ["M5"]),
  # M6 killed commands
  "channel-history-separate": ([(R, "        new = {\"version\": entry[\"version\"], \"history\": history + [entry]}\n        if put(key, dumps(new), etag):\n            return",
                                 "        new = {\"version\": entry[\"version\"], \"history\": history}\n        if put(key, dumps(new), etag):\n            time.sleep(0.2)\n            cur, tag = get(key)\n            new['history'] = history + [entry]\n            put(key, dumps(new), tag)\n            return")], ["M6"]),

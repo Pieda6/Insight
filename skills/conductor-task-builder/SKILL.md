@@ -139,3 +139,11 @@ Work as an autonomous senior engineer, end to end, for every new task:
   rules as independent invariants with their real-world reason ('channels hold only intact
   releases, in pipeline order, never moved to an older version') and say the command fails
   when it would break one. The approved task's deploy gates passed A6 for the same reason.
+- Run 2 (Pass@3 1/3, Pass@5 3/5, combined 4/8): every failing trial missed only the
+  damaged-blob repair. Probing the 4 solvers (concurrent publish, reads through faults, kills
+  and concurrency through faults, every file kind, 10 fault seeds) found no gap in the stated
+  rules. What split them was damage found later: 3 restored blobs on a same-content
+  republish, 2 refused rollback onto a damaged release; only 1 did both. Hardening: state
+  both as outcomes (republish leaves the release complete; rollback fails when going back
+  would break the intact-release rule), check them in M2 and M5, and add one variant each.
+  Lesson: extend the class of trap that already discriminates, as stated postconditions.

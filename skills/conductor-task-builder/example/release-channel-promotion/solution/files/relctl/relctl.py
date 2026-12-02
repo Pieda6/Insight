@@ -170,6 +170,8 @@ def cmd_publish(directory):
     if existing is not None:
         if json.loads(existing) != manifest:
             raise Fail("%s %s is already published with different content" % (service, version))
+        for path, content in contents.items():
+            store_blob(manifest["files"][path], content)  # restore anything lost since
         print("%s %s already published" % (service, version))
         return
     for path, content in contents.items():
@@ -264,6 +266,7 @@ def cmd_rollback(service, channel):
         stack = in_effect(doc["history"]) if doc else []
         if len(stack) < 2:
             raise Fail("%s %s has no earlier release to go back to" % (service, channel))
+        verify_release(service, stack[-2])
         return {"action": "rollback", "version": stack[-2]}
 
     change_channel(service, channel, decide)
