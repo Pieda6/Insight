@@ -14,7 +14,7 @@ category = "Software"
 subcategory = "Systems"
 tags = ["release-engineering", "ci-cd", "semver", "reproducible-builds", "database-migrations", "rollback", "sqlite"]
 expert_time_estimate_hours = 6
-relevant_experience = "<WRITE YOUR OWN: your real release-engineering experience, in your own words>"
+relevant_experience = "Independent technology practitioner with experience in web applications, automation and digital products. Backend engineering areas relevant to this task include database management, application reliability, service integration and deployment automation."
 
 [verifier]
 timeout_sec = 600.0

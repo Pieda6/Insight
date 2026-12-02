@@ -5,7 +5,7 @@
 | Task ID | backend-engineering-release-engineering-3460bd69-546fdeb5d69b |
 |---|---|
 | Task | Make a three-service release pipeline safe: versions, artifacts, migration, deploy, rollback |
-| Workstream | <the name field of your workstream.json, exactly> |
+| Workstream | Backend Release Engineering and Deployment Reliability |
 | Catalog persona | P01 · Backend Engineering |
 | Catalog workstream | W6 · Release Engineering |
 | Secondary tags | semantic versioning, reproducible builds, expand migration, atomic deploy |
@@ -20,7 +20,7 @@
 | Milestone | M1 · Version numbers and ordering follow Semantic Versioning 2.0.0 |
 |---|---|
 | Phase | P1 |
-| From workstream milestone | new |
+| From workstream milestone | M1 |
 | The ask | next-version applies the increment for the most significant pending change and resets the lower fields; versions lists built versions by SemVer precedence, including pre-releases and multi-digit fields. |
 | Pass criteria | 1.4.2 with fix and feature gives 1.5.0; 1.9.3 with a breaking change gives 2.0.0; 1.4.2 with two fixes gives 1.4.3; 2.0.9 with a feature gives 2.1.0; 3.12.7 with a breaking change gives 4.0.0; 0.9.4 with a fix gives 0.9.5; no changes exits non-zero. Fifteen builds list as 1.0.0-alpha, 1.0.0-alpha.1, 1.0.0-alpha.beta, 1.0.0-beta, 1.0.0-beta.2, 1.0.0-beta.11, 1.0.0-rc.1, 1.0.0, 1.2.0, 1.9.0, 1.10.0, 2.0.0-rc.2, 2.0.0-rc.10, 2.0.0, 10.0.0. |
 | Easily missed | The starter bumps one field without resetting the lower ones and sorts versions as text, so 1.10.0 lands before 1.9.0 and rc.10 before rc.2; both look fine on single-digit test data. |
@@ -28,8 +28,8 @@
 
 | Milestone | M2 · Artifacts are reproducible and immutable |
 |---|---|
-| Phase | P2 |
-| From workstream milestone | new |
+| Phase | P1 |
+| From workstream milestone | M2 |
 | The ask | The same source builds to the same bytes under any clock, time zone, timestamps, file creation order, umask and owner; artifacts hold exactly the service's files without Python caches; a built version is never replaced. |
 | Pass criteria | Two builds of api, web and migrate (the second copy recreated in reverse order on tmpfs, umask 077, random timestamps, owner 65534, extra .pyc files, clock 400 days ahead) have equal sha256; the printed sha256 matches the file; the archive's files and contents equal the source minus caches; rebuilding the same content exits 0 and leaves the file unchanged; rebuilding with one changed file exits non-zero and leaves the file unchanged. |
 | Easily missed | tarfile and gzip record mtimes, owners and modes by default and follow directory order; on ext4 the order happens to match, so the fault only shows on another filesystem. The starter also overwrites artifacts silently. |
@@ -38,7 +38,7 @@
 | Milestone | M3 · The running api 1.4.0 and the new api share the database through the rollout |
 |---|---|
 | Phase | P2 |
-| From workstream milestone | new |
+| From workstream milestone | M3 |
 | The ask | The new release's migrations must leave the schema usable by api 1.4.0 (already running) and api 1.5.0 at once, with every create and update visible through both, and must be safe to run twice. |
 | Pass criteria | Users created by api 1.4.0 before the migration read back through the new api with display_name equal to fullname; ten rounds of create and update through each api read back exactly through the other; a duplicate email gives 409 through the new api; 80 concurrent creates through both apis all succeed and read back through both; a second migration run leaves the database dump unchanged; both healthz answer 200. |
 | Easily missed | The shipped rename breaks api 1.4.0 at once. An added column plus backfill passes a single read but misses later writes; the new api's insert fails on the old NOT NULL fullname; triggers written correctly still fail because the runner splits SQL at every semicolon. |
@@ -47,7 +47,7 @@
 | Milestone | M4 · Deploys are gated and atomic, also when killed |
 |---|---|
 | Phase | P3 |
-| From workstream milestone | new |
+| From workstream milestone | M4 |
 | The ask | deploy checks checksums, web/api compatibility and the new api's health and version before the release goes live, never touches the database for a refused manifest, keeps current one complete release at all times, survives being killed, and leaves no process behind. |
 | Pass criteria | The production and new releases deploy and status reports them; a watcher sampling current during a deploy never sees a mixed or missing release; a corrupted web artifact and a 1.5.0-rc.1 api are refused with the database dump unchanged; unhealthy, crashing and wrong-version apis are refused while the live api keeps serving; no process with the release's database on its command line remains; after each of 14 deploys killed at random moments current matches one known release and its artifacts; a final deploy succeeds. |
 | Easily missed | Switching each service's link in turn, migrating before the checks, accepting any 200 from the health check, comparing versions without pre-release precedence, or leaving the health-check api running all pass a normal deploy. |
@@ -56,7 +56,7 @@
 | Milestone | M5 · Rollback returns to the release live before and keeps every write |
 |---|---|
 | Phase | P3 |
-| From workstream milestone | new |
+| From workstream milestone | M5 |
 | The ask | rollback activates the release that was live before the current one, skipping failed deploys, without down migrations or data loss, and leaves the database ready for the newer release to deploy again. |
 | Pass criteria | With releases rel-3 (production), a failed rel-100 and rel-20 (new), rollback makes rel-3 live; users created and renamed while rel-20 was live read back through api 1.4.0 with their latest names; writes made after the rollback read back through the new api after rel-20b deploys; rollback with only one release ever live exits non-zero and leaves it live. |
 | Easily missed | Choosing the target by sorted name or version, counting a failed deploy as live, or reverting the schema on rollback all work in a simple two-release test. |

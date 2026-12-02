@@ -257,6 +257,7 @@ def write_changes(directory, kinds):
             json.dump({"type": kind, "summary": "change %d" % i}, fh)
 
 
+# Milestone M1
 def test_M1_semver_bump_and_precedence(tmp):
     """next-version applies SemVer 2.0.0 bumps (highest change wins, lower fields reset, no
     change exits non-zero) and versions lists built versions in SemVer 2.0.0 precedence order,
@@ -327,6 +328,7 @@ def recreate_differently(src, dst, owner):
         os.umask(old_umask)
 
 
+# Milestone M2
 def test_M2_reproducible_immutable_artifacts(tmp):
     """Building the same source twice gives byte-identical artifacts whatever the clock, file
     timestamps, creation order, umask and owner; artifacts hold exactly the service's files
@@ -382,6 +384,7 @@ def test_M2_reproducible_immutable_artifacts(tmp):
 
 # ------------------------------------------------------------------ M3 old and new api together
 
+# Milestone M3
 def test_M3_old_and_new_api_share_database(tmp):
     """After the new release's migrations run, api 1.4.0 (already running) and the new api
     serve the same database at once: users created or updated through either are read back
@@ -495,6 +498,7 @@ def complete_release(root, triples):
     return tuple(versions)
 
 
+# Milestone M4
 def test_M4_gated_atomic_deploy(tmp):
     """deploy makes a release live only when every artifact matches the manifest checksum,
     web's compat.json accepts the api version (SemVer precedence, so a pre-release of the
@@ -615,6 +619,7 @@ def test_M4_gated_atomic_deploy(tmp):
 
 # ------------------------------------------------------------------ M5 rollback
 
+# Milestone M5
 def test_M5_rollback_keeps_data(tmp):
     """rollback makes the release that was live before the current one live again (a failed
     deploy in between never counts, and release ids are not ordered by name), keeps every user
