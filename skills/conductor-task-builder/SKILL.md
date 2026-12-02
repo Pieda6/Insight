@@ -100,3 +100,11 @@ Work as an autonomous senior engineer, end to end, for every new task:
 - Static EV-20 (run 4): no os.urandom, secrets, SystemRandom or unseeded RNG in tests. For
   out-of-sample cases, seed random.Random from a sha256 of the delivered code: deterministic
   for identical submissions, different for any change (a lookup table included).
+- Solvability run 5 (0/3, Pass@8 0/8): ALWAYS download pass2/pass3/solvability-output first and
+  read every verifier/test-stdout.txt. Here 14/14 trials failed one assertion with identical
+  hashes across independent agents: a verifier bug (the test's second copy had an extra empty
+  directory), not difficulty. Rerun the fixed tests against every saved agent /app; if they
+  all pass, the task is too easy and needs a new hard milestone (here: fleet deploys).
+- From the approved task: difficulty comes from failure modes (outages, config drift, kills,
+  membership changes) where each wrong design is one some solver would pick, stated as
+  outcomes; add one behavioural check per solver mistake.

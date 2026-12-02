@@ -96,6 +96,63 @@ V = {
  "compat-text-compare": ([(R, "    key = precedence_key(version)\n", "    key = version\n"), (R, 'op, other = m.group(1) or "=", precedence_key(m.group(2))', 'op, other = m.group(1) or "=", m.group(2)')], ["M4"]),
  "checksum-skip-migrate": ([(R, "def verify_artifacts(manifest):\n    for service in SERVICES:", "def verify_artifacts(manifest):\n    for service in ['api', 'web']:")], ["M4"]),
 }
+ROLLING = '''def rolling(final, manifest, nodes, revert):
+    done = []
+    for name, env, link in nodes:
+        prev = node_release(link)
+        try:
+            health_check(os.path.join(final, "api"), manifest["services"]["api"]["version"], env)
+        except ReleaseError:
+            for l, p in reversed(done):
+                revert(l, p)
+            raise
+        switch(link, manifest["release"])
+        done.append((link, prev))
+    record_live(manifest["release"])
+
+
+def cmd_deploy(manifest_path):'''
+DEPLOY_OLD = '''    check_on_every_node(final, manifest["services"]["api"]["version"], nodes)
+    activate(manifest["release"], nodes)'''
+def rolling_with(revert):
+    return [(R, "def cmd_deploy(manifest_path):", ROLLING),
+            (R, DEPLOY_OLD, "    rolling(final, manifest, nodes, %s)" % revert)]
+FLEET_V = {
+ "fleet-health-without-env": ([(R, 'health_check(os.path.join(release_dir, "api"), version, env)', 'health_check(os.path.join(release_dir, "api"), version)')], ["M6"]),
+ "fleet-walks-nodes-dir": ([(R, "        out.append((name, env, path(\"nodes\", name, \"current\")))\n    return out",
+                             "        out.append((name, env, path(\"nodes\", name, \"current\")))\n    listed = {n for n, _, _ in out}\n    for extra in sorted(os.listdir(path(\"nodes\")) if os.path.isdir(path(\"nodes\")) else []):\n        if extra not in listed:\n            out.append((extra, {}, path(\"nodes\", extra, \"current\")))\n    return out")], ["M6"]),
+ "fleet-ignored": ([(R, 'with open(path("fleet.json")) as fh:', 'with open(path("fleet.ignored")) as fh:')], ["M6"]),
+ "fleet-status-first-node": ([(R, "    return found.pop() if len(found) == 1 else None", "    return node_release((nodes or fleet())[0][2])")], ["M6"]),
+ "rolling-no-revert": (rolling_with("lambda l, p: None"), ["M6"]),
+ "rolling-revert-to-fleet-last": (rolling_with("lambda l, p: switch(l, read_history()[-1])"), ["M6"]),
+ "rolling-revert-fills-empty-node": (rolling_with("lambda l, p: switch(l, p or read_history()[-1])"), ["M6"]),
+}
+FLEET_ALT = {"alt-rolling-fleet-exact-revert": rolling_with("lambda l, p: switch(l, p) if p else os.unlink(l)")}
+
+V.update(FLEET_V)
+SWITCH_OLD = '''    tmp = os.path.join(folder, ".current-%d" % os.getpid())
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(tmp)
+    os.symlink(os.path.relpath(path("releases", release), folder), tmp)
+    os.replace(tmp, link)'''
+SWITCH_NEW = '''    cur = link
+    if os.path.islink(cur):
+        os.unlink(cur)
+    os.makedirs(cur, exist_ok=True)
+    for s in SERVICES:
+        one = os.path.join(cur, s)
+        if os.path.lexists(one):
+            os.unlink(one)
+        time.sleep(0.02)
+        os.symlink(path("releases", release, s), one)'''
+V["switch-per-service"] = ([(R, SWITCH_OLD, SWITCH_NEW)], ["M4"])
+V["leaks-health-process"] = ([(R, "        proc.kill()\n        proc.wait()", "        pass"), (R, "stderr=subprocess.DEVNULL, preexec_fn=_die_with_parent,", "stderr=subprocess.DEVNULL,")], ["M4"])
+V["health-relative-db-leak"] = ([(R, '[sys.executable, "-m", "api", "--db", path("data", "app.db"),', '[sys.executable, "-m", "api", "--db", os.path.relpath(path("data", "app.db"), api_dir),'),
+                                 (R, "stderr=subprocess.DEVNULL, preexec_fn=_die_with_parent,", "stderr=subprocess.DEVNULL, start_new_session=True,"),
+                                 (R, "    finally:\n        proc.kill()\n        proc.wait()\n", "    finally:\n        pass\n")], ["M4"])
+V["history-before-health"] = ([(R, "    if live:\n        record_live(live)  # a deploy killed after activation may not have recorded it\n", ""),
+                               (R, "    run_migrations(os.path.join(final, \"migrate\"))\n    check_on_every_node", "    write_json_atomic(path('history.json'), read_history() + [manifest['release']])\n    run_migrations(os.path.join(final, \"migrate\"))\n    check_on_every_node"),
+                               (R, "        switch(link, release)\n    record_live(release)", "        switch(link, release)")], ["M5"])
 names = [a for a in sys.argv[1:] if a in V] if len(sys.argv) > 1 else list(V)
 for n in names:
     edits, tests = V[n]
@@ -140,6 +197,7 @@ ALTS = {
                                  (API, '"INSERT INTO users (email, display_name, fullname) VALUES (?, ?, ?)",\n                                   (data["email"], data[NAME], data[NAME]))', '"INSERT INTO users (email, display_name) VALUES (?, ?)",\n                                   (data["email"], data[NAME]))'),
                                  (API, '"UPDATE users SET display_name = ?, fullname = ? WHERE id = ?",\n                         (data[NAME], data[NAME], int(m.group(1))))', '"UPDATE users SET display_name = ? WHERE id = ?",\n                         (data[NAME], int(m.group(1))))')],
 }
+ALTS.update(FLEET_ALT)
 if len(sys.argv) > 1 and sys.argv[1] == "alts":
     for n, edits in ALTS.items():
         run(n, edits, ["M1", "M2", "M3", "M4", "M5"], "pass")

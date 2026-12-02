@@ -13,7 +13,9 @@ Layout of RELEASE_ROOT:
   artifacts/<service>/<version>.tar.gz   immutable, reproducible build outputs
   releases/<release>/<service>/          complete unpacked releases (only ever renamed into place)
   current -> releases/<release>          the live release, switched with one atomic rename
-  history.json                           releases in the order they went live
+  fleet.json                             optional: the nodes, {"nodes": [{"name", "env"}]}
+  nodes/<node>/current                   with a fleet: each node's live release
+  history.json                           releases in the order they went live on every node
   data/app.db                            the accounts database
 """
 import contextlib
@@ -267,10 +269,13 @@ def clean_leftovers():
         for name in os.listdir(releases):
             if name.startswith(".staging-"):
                 shutil.rmtree(os.path.join(releases, name), ignore_errors=True)
-    for name in os.listdir(ROOT) if os.path.isdir(ROOT) else []:
-        if name.startswith(".current-"):
-            with contextlib.suppress(OSError):
-                os.unlink(os.path.join(ROOT, name))
+    folders = [ROOT] + ([os.path.join(path("nodes"), n) for n in os.listdir(path("nodes"))]
+                        if os.path.isdir(path("nodes")) else [])
+    for folder in folders:
+        for name in os.listdir(folder) if os.path.isdir(folder) else []:
+            if name.startswith(".current-"):
+                with contextlib.suppress(OSError):
+                    os.unlink(os.path.join(folder, name))
 
 
 def stage_release(manifest):
@@ -314,11 +319,35 @@ def _die_with_parent():
         ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
 
 
-def health_check(api_dir, expected_version):
+def fleet():
+    """[(name, env, live link)]; without fleet.json one unnamed node whose link is current."""
+    try:
+        with open(path("fleet.json")) as fh:
+            nodes = json.load(fh)["nodes"]
+    except FileNotFoundError:
+        return [(None, {}, path("current"))]
+    out = []
+    for node in nodes:
+        name = node["name"]
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", name) or name in (".", ".."):
+            raise ReleaseError("bad node name %r" % name)
+        env = {str(k): str(v) for k, v in (node.get("env") or {}).items()}
+        out.append((name, env, path("nodes", name, "current")))
+    return out
+
+
+def node_release(link):
+    if not os.path.islink(link):
+        return None
+    return os.path.basename(os.readlink(link))
+
+
+def health_check(api_dir, expected_version, env=None):
     port = free_port()
     proc = subprocess.Popen([sys.executable, "-m", "api", "--db", path("data", "app.db"),
                              "--port", str(port)], cwd=api_dir, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, preexec_fn=_die_with_parent)
+                            stderr=subprocess.DEVNULL, preexec_fn=_die_with_parent,
+                            env=dict(os.environ, **(env or {})))
     try:
         deadline = time.monotonic() + HEALTH_TIMEOUT
         last = "no answer"
@@ -342,21 +371,37 @@ def health_check(api_dir, expected_version):
         proc.wait()
 
 
-def activate(release):
-    """Point current at releases/<release> with a single atomic rename."""
-    tmp = path(".current-%d" % os.getpid())
+def switch(link, release):
+    """Point one node's live link at releases/<release> with a single atomic rename."""
+    folder = os.path.dirname(link)
+    os.makedirs(folder, exist_ok=True)
+    tmp = os.path.join(folder, ".current-%d" % os.getpid())
     with contextlib.suppress(FileNotFoundError):
         os.unlink(tmp)
-    os.symlink(os.path.join("releases", release), tmp)
-    os.replace(tmp, path("current"))
+    os.symlink(os.path.relpath(path("releases", release), folder), tmp)
+    os.replace(tmp, link)
+
+
+def activate(release, nodes):
+    # every node passed its health check before the first switch, so a deploy that fails
+    # never leaves a node on the new release; only a kill can stop it between two switches
+    for _, _, link in nodes:
+        switch(link, release)
     record_live(release)
 
 
-def live_release():
-    link = path("current")
-    if not os.path.islink(link):
-        return None
-    return os.path.basename(os.readlink(link))
+def live_release(nodes=None):
+    """The release every listed node runs, or None (no node yet, or a mixed fleet)."""
+    found = {node_release(link) for _, _, link in (nodes or fleet())}
+    return found.pop() if len(found) == 1 else None
+
+
+def check_on_every_node(release_dir, version, nodes):
+    for name, env, _ in nodes:
+        try:
+            health_check(os.path.join(release_dir, "api"), version, env)
+        except ReleaseError as exc:
+            raise ReleaseError("%s%s" % ("node %s: " % name if name else "", exc))
 
 
 def read_history():
@@ -377,24 +422,26 @@ def cmd_deploy(manifest_path):
     manifest = load_manifest(manifest_path)
     os.makedirs(ROOT, exist_ok=True)
     clean_leftovers()
-    live = live_release()
+    nodes = fleet()
+    live = live_release(nodes)
     if live:
         record_live(live)  # a deploy killed after activation may not have recorded it
     verify_artifacts(manifest)
     final = stage_release(manifest)
     run_migrations(os.path.join(final, "migrate"))
-    health_check(os.path.join(final, "api"), manifest["services"]["api"]["version"])
-    activate(manifest["release"])
+    check_on_every_node(final, manifest["services"]["api"]["version"], nodes)
+    activate(manifest["release"], nodes)
     print("deployed " + manifest["release"])
 
 
 # ---------------------------------------------------------------- rollback, status
 
 def cmd_rollback():
-    live = live_release()
+    nodes = fleet()
+    live = live_release(nodes)
     entries = read_history()
     if live is None or live not in entries:
-        raise ReleaseError("nothing is live")
+        raise ReleaseError("no release is live on every node")
     index = len(entries) - 1 - entries[::-1].index(live)
     target = next((r for r in reversed(entries[:index]) if r != live), None)
     if target is None or not os.path.isdir(path("releases", target)):
@@ -402,18 +449,22 @@ def cmd_rollback():
     with open(path("releases", target, ".manifest.json")) as fh:
         manifest = json.load(fh)
     # no down migrations: the data written by the newer release stays, the older api reads it
-    health_check(path("releases", target, "api"), manifest["services"]["api"]["version"])
-    activate(target)
+    check_on_every_node(path("releases", target), manifest["services"]["api"]["version"], nodes)
+    activate(target, nodes)
     print("rolled back to " + target)
 
 
 def cmd_status():
-    release = live_release()
+    nodes = fleet()
+    release = live_release(nodes)
     services = {}
     if release:
         for service in SERVICES:
-            services[service] = read_version(path("current", service))
-    print(json.dumps({"release": release, "services": services}))
+            services[service] = read_version(path("releases", release, service))
+    out = {"release": release, "services": services}
+    if nodes[0][0] is not None:
+        out["nodes"] = {name: node_release(link) for name, _, link in nodes}
+    print(json.dumps(out))
 
 
 def main(argv):

@@ -460,7 +460,10 @@ def recreate_differently(src, dst, owner):
             os.makedirs(os.path.dirname(full), exist_ok=True)
             with open(full, "wb") as fh:
                 fh.write(data)
-        cache = os.path.join(dst, os.path.basename(dst), "__pycache__")
+        # caches go where the service already has files, so the tree minus caches is
+        # exactly the source tree (no extra empty directory)
+        package = os.path.join(dst, os.path.basename(dst))
+        cache = os.path.join(package if os.path.isdir(package) else dst, "__pycache__")
         os.makedirs(cache, exist_ok=True)
         with open(os.path.join(cache, "__main__.cpython-313.pyc"), "wb") as fh:
             fh.write(b"\x00not part of the artifact")
@@ -631,23 +634,23 @@ def variant_api(tmp, label, version, edit):
     return directory
 
 
-def complete_release(root, triples):
-    """current is one complete release: every service matches its artifact and the versions
-    form one of the known releases. Returns the versions tuple."""
-    current = os.path.join(root, "current")
-    assert os.path.isdir(current), "RELEASE_ROOT/current is missing"
+def complete_release(root, triples, link="current"):
+    """link (current, or nodes/<node>/current) is one complete release: every service matches
+    its artifact and the versions form one of the known releases. Returns the versions tuple."""
+    current = os.path.join(root, link)
+    assert os.path.isdir(current), "RELEASE_ROOT/%s is missing" % link
     versions = []
     for service in SERVICES:
         vfile = os.path.join(current, service, "VERSION")
-        assert os.path.isfile(vfile), "current/%s is missing or incomplete" % service
+        assert os.path.isfile(vfile), "%s/%s is missing or incomplete" % (link, service)
         version = open(vfile).read().strip()
         versions.append(version)
         art = os.path.join(root, "artifacts", service, version + ".tar.gz")
         expected = artifact_tree(art)
         got = tree(os.path.join(current, service))
         assert sorted(got) == sorted(expected) and all(got[k] == expected[k] for k in expected), (
-            "current/%s does not match the %s %s artifact" % (service, service, version))
-    assert tuple(versions) in triples, "current mixes releases: %s" % (dict(zip(SERVICES, versions)),)
+            "%s/%s does not match the %s %s artifact" % (link, service, service, version))
+    assert tuple(versions) in triples, "%s mixes releases: %s" % (link, dict(zip(SERVICES, versions)),)
     return tuple(versions)
 
 
@@ -866,3 +869,161 @@ def test_M5_rollback_keeps_data(tmp):
             st, body = http(live.port, "GET", "/users/%d" % uid)
             assert st == 200 and body["display_name"] == name, (
                 "after rolling forward, user %d reads %s %s, expected %r" % (uid, st, body, name))
+
+
+# ------------------------------------------------------------------ M6 fleet
+
+def write_fleet(root, nodes):
+    """nodes: [(name, env)] in the order given."""
+    with open(os.path.join(root, "fleet.json"), "w") as fh:
+        json.dump({"nodes": [{"name": n, "env": e} for n, e in nodes]}, fh)
+    os.chmod(os.path.join(root, "fleet.json"), 0o644)
+
+
+def node_link(name):
+    return os.path.join("nodes", name, "current")
+
+
+def node_release(root, name):
+    """The release id node name runs (the directory its live link resolves to), or None."""
+    link = os.path.join(root, node_link(name))
+    if not os.path.lexists(link):
+        return None
+    return os.path.basename(os.path.realpath(link))
+
+
+def fleet_state(root, names):
+    return {n: node_release(root, n) for n in names}
+
+
+# Milestone M6
+def test_M6_fleet_all_or_nothing(tmp):
+    """With $RELEASE_ROOT/fleet.json, deploy makes a release live on every listed node only if
+    the api passes its health check with each node's env; otherwise every node keeps what it
+    ran before (a node that ran nothing keeps nothing) and nodes outside the list are never
+    touched. status reports each node and a release only when all listed nodes run it.
+    Killed fleet deploys leave every node on one complete release and the next deploy brings
+    the whole fleet to its release; rollback works across the fleet."""
+    root = os.path.join(tmp, "root")
+    os.makedirs(root)
+    hand_over(root)
+    db = os.path.join(root, "data", "app.db")
+    old = builds_for(tmp, root, OLD, "old")
+    new = builds_for(tmp, root, NEW, "new")
+    api_new, migrate_new, web_new = new
+
+    def pool_guard(version, label):
+        """api that refuses to start when its node's ACCOUNTS_POOL_SIZE is below 1."""
+        directory = copy_service(os.path.join(NEW, "api"), os.path.join(tmp, label), version=version)
+        main = os.path.join(directory, "api", "__main__.py")
+        with open(main) as fh:
+            src = fh.read()
+        src = src.replace("def main():", "def main():\n    if int(os.environ.get('ACCOUNTS_POOL_SIZE', '4')) < 1:\n"
+                          "        raise SystemExit('ACCOUNTS_POOL_SIZE must be at least 1')", 1)
+        if "import os" not in src:
+            src = "import os\n" + src
+        with open(main, "w") as fh:
+            fh.write(src)
+        return build(root, directory)
+
+    api_guard = pool_guard("1.5.6", "guard")
+    guarded = [api_guard, migrate_new, web_new]
+    triples = {tuple(b["version"] for b in r) for r in (old, new, guarded)}
+    ok_env = lambda zone: {"ACCOUNTS_ZONE": zone, "ACCOUNTS_POOL_SIZE": "4"}
+
+    # two nodes take the production release
+    write_fleet(root, [("n1", ok_env("a")), ("n2", ok_env("b"))])
+    ok(run(["deploy", manifest(tmp, "fa", old)], root), "fleet deploy of the production release")
+    st = status(root)
+    assert st == {"release": "fa", "services": {b["service"]: b["version"] for b in old},
+                  "nodes": {"n1": "fa", "n2": "fa"}}, st
+    for n in ("n1", "n2"):
+        complete_release(root, triples, node_link(n))
+    assert not stray_apis(root), "deploy left processes running: %s" % stray_apis(root)
+
+    # n1 leaves the list, n3 joins with nothing on it: n1 is not touched
+    write_fleet(root, [("n2", ok_env("b")), ("n3", ok_env("c"))])
+    st = status(root)
+    assert st == {"release": None, "services": {}, "nodes": {"n2": "fa", "n3": None}}, st
+    ok(run(["deploy", manifest(tmp, "fb", new)], root), "fleet deploy of the new release")
+    assert fleet_state(root, ["n1", "n2", "n3"]) == {"n1": "fa", "n2": "fb", "n3": "fb"}, (
+        "a deploy changed a node outside fleet.json: %s" % fleet_state(root, ["n1", "n2", "n3"]))
+    complete_release(root, triples, node_link("n1"))
+
+    # n1 comes back: a mixed fleet
+    write_fleet(root, [("n1", ok_env("a")), ("n2", ok_env("b")),
+                       ("n3", {"ACCOUNTS_ZONE": "c", "ACCOUNTS_POOL_SIZE": "0"})])
+    st = status(root)
+    assert st == {"release": None, "services": {}, "nodes": {"n1": "fa", "n2": "fb", "n3": "fb"}}, st
+
+    # a release that fails only on n3 (its config): no node changes, each keeps its own
+    before = fleet_state(root, ["n1", "n2", "n3"])
+    proc = run(["deploy", manifest(tmp, "fc", guarded)], root)
+    assert proc.returncode != 0, "a release whose api fails on node n3 must not deploy"
+    assert fleet_state(root, ["n1", "n2", "n3"]) == before, (
+        "after a failed fleet deploy nodes are %s, expected %s" % (fleet_state(root, ["n1", "n2", "n3"]), before))
+    for n in ("n1", "n2", "n3"):
+        complete_release(root, triples, node_link(n))
+    assert not stray_apis(root), "deploy left processes running: %s" % stray_apis(root)
+    for n in ("n1", "n2"):
+        with Api(os.path.join(root, node_link(n), "api"), db) as live:
+            st, body = http(live.port, "GET", "/healthz")
+            assert st == 200, "node %s stopped working after a failed fleet deploy: %s %s" % (n, st, body)
+
+    # n4 joins first in the list with nothing on it; the same failure leaves it with nothing
+    write_fleet(root, [("n4", ok_env("d")), ("n1", ok_env("a")), ("n2", ok_env("b")),
+                       ("n3", {"ACCOUNTS_ZONE": "c", "ACCOUNTS_POOL_SIZE": "0"})])
+    proc = run(["deploy", manifest(tmp, "fc2", guarded)], root)
+    assert proc.returncode != 0, "a release whose api fails on node n3 must not deploy"
+    got = fleet_state(root, ["n4", "n1", "n2", "n3"])
+    assert got == dict(before, n4=None), "after a failed fleet deploy nodes are %s" % got
+    assert not os.path.lexists(os.path.join(root, node_link("n4"))), "n4 got a live link"
+    st = status(root)
+    assert st == {"release": None, "services": {}, "nodes": dict(before, n4=None)}, st
+
+    # n3's config is fixed: the same release now goes live everywhere
+    write_fleet(root, [("n4", ok_env("d")), ("n1", ok_env("a")), ("n2", ok_env("b")),
+                       ("n3", {"ACCOUNTS_ZONE": "c", "ACCOUNTS_POOL_SIZE": "2"})])
+    ok(run(["deploy", manifest(tmp, "fc3", guarded)], root), "fleet deploy after the config fix")
+    names = ["n4", "n1", "n2", "n3"]
+    st = status(root)
+    assert st == {"release": "fc3", "services": {b["service"]: b["version"] for b in guarded},
+                  "nodes": {n: "fc3" for n in names}}, st
+    for n in names:
+        complete_release(root, triples, node_link(n))
+
+    # killed fleet deploys: every node stays one complete release, the next deploy converges
+    start = time.monotonic()
+    ok(run(["deploy", manifest(tmp, "fd", new)], root), "fleet deploy")
+    window = max(time.monotonic() - start, 0.3) * 1.2
+    rng = random.Random(23)
+    for i in range(10):
+        items = old if i % 2 else new
+        env = dict(os.environ, RELEASE_ROOT=root)
+        proc = subprocess.Popen([PY, TOOL, "deploy", manifest(tmp, "fk%02d" % i, items)],
+                                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True, **AS_RUNNER)
+        time.sleep(rng.uniform(0.0, window))
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+        kill_strays(root)
+        for n in names:
+            complete_release(root, triples, node_link(n))
+    ok(run(["deploy", manifest(tmp, "fe", new)], root), "fleet deploy after killed deploys")
+    st = status(root)
+    assert st == {"release": "fe", "services": {b["service"]: b["version"] for b in new},
+                  "nodes": {n: "fe" for n in names}}, st
+    assert not stray_apis(root), "deploy left processes running: %s" % stray_apis(root)
+
+    # rollback across the fleet: back to the release live on every node before fe
+    ok(run(["deploy", manifest(tmp, "ff", old)], root), "fleet deploy of the production release")
+    ok(run(["rollback"], root), "fleet rollback")
+    st = status(root)
+    assert st == {"release": "fe", "services": {b["service"]: b["version"] for b in new},
+                  "nodes": {n: "fe" for n in names}}, st
+    for n in names:
+        complete_release(root, triples, node_link(n))
+    assert not stray_apis(root), "rollback left processes running: %s" % stray_apis(root)
