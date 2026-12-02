@@ -77,3 +77,14 @@ Work as an autonomous senior engineer, end to end, for every new task:
 - Without Docker in the session, run tests natively with `APP_DIR` pointing at a copy of
   environment/app (tests read `APP = os.environ.get("APP_DIR", "/app")`), and say plainly that
   CI is the first Docker run.
+
+## CI lessons from safe-release-pipeline run 1
+
+- workstream.json generality (C1, blocking): no task values in workstream.json, not even an
+  example like "1.10.0 before 1.9.0". Describe the class of mistake; keep examples in
+  task_design.md.
+- Implementation rubric verifier_execution_isolation (blocking): never run delivered code as
+  root in the verifier. Create an unprivileged user in tests/Dockerfile, start every delivered
+  process with subprocess `user=`/`group=`/`extra_groups=[]`, chown only the directories it
+  must write, keep /logs/verifier root-owned 755, kill that user's processes in test.sh
+  before writing the reward, and prove it with a daemon that tries to forge reward.txt.

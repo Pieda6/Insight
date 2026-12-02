@@ -5,7 +5,7 @@ B = C + "/build/safe-release-pipeline"
 SOL = B + "/solution/files"
 
 def make(name, edits):
-    root = "%s/var/%s" % (C, name)
+    root = "/tmp/srp-local/var/%s" % name
     shutil.rmtree(root, ignore_errors=True)
     shutil.copytree(B + "/environment/app", root + "/app")
     for rel in ["release/release.py", "services/migrate/migrate/__main__.py",
@@ -18,6 +18,7 @@ def make(name, edits):
         if old not in s:
             sys.exit("variant %s: text not found in %s: %r" % (name, rel, old[:60]))
         open(p, "w").write(s.replace(old, new, 1))
+    subprocess.run(["chmod", "-R", "a+rX", "/tmp/srp-local"])
     return root + "/app"
 
 def run(name, edits, tests, expect):

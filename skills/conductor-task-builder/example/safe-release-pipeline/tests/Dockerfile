@@ -7,6 +7,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends faketime && rm -rf /var/lib/apt/lists/*
 # Canonical CTRF toolchain
 RUN pip install --no-cache-dir pytest==9.1.1 pytest-json-ctrf==0.5.2
+# Unprivileged user that runs the delivered code (release tool, services, migrations)
+RUN useradd --system --no-create-home --shell /usr/sbin/nologin release
 
 COPY . /tests/
 RUN mkdir -p /app /logs/verifier

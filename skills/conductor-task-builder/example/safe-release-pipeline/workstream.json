@@ -51,7 +51,7 @@
       "depends_on": [],
       "what_it_takes": "Validate and compare semantic versions numerically.",
       "acceptance_criteria": "Versions are ordered correctly, including multidigit version components.",
-      "easily_missed": "Lexicographic sorting incorrectly places versions such as 1.10.0 before 1.9.0.",
+      "easily_missed": "Lexicographic sorting puts multidigit version components in the wrong order, so a later minor release can sort before an earlier one.",
       "effort": "20 to 40 minutes."
     },
     {

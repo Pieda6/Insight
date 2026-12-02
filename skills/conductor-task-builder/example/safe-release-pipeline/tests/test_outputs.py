@@ -5,11 +5,16 @@ line with a fresh RELEASE_ROOT, and the delivered services over HTTP. The produc
 (api 1.4.0, web 2.0.0, migrate 1.0.0) comes from fixtures/previous, a copy baked into this
 image, so the old api the tests run is the real one whatever the agent changed under /app.
 One test per task milestone (test_M1 .. test_M5).
+
+When the verifier runs as root, every process started from delivered code (the release tool,
+the services, the migrations) runs as the unprivileged user "release", which cannot write the
+tests or the verifier logs; the reward is decided by this pytest run and written by test.sh.
 """
 import hashlib
 import io
 import json
 import os
+import pwd
 import random
 import shutil
 import signal
@@ -33,6 +38,27 @@ OLD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "prev
 SERVICES = ("api", "migrate", "web")
 PY = sys.executable
 CMD_TIMEOUT = 120
+RUN_AS = os.environ.get("RELEASE_RUN_AS", "release")
+
+
+def _runner():
+    """(uid, gid) of the unprivileged user that runs delivered code, or None when not root."""
+    if os.geteuid() != 0:
+        return None
+    pw = pwd.getpwnam(RUN_AS)
+    return pw.pw_uid, pw.pw_gid
+
+
+RUNNER = _runner()
+AS_RUNNER = {"user": RUNNER[0], "group": RUNNER[1], "extra_groups": []} if RUNNER else {}
+
+
+def hand_over(path):
+    """Let the runner write under path (a directory the test created)."""
+    if RUNNER:
+        for top, dirs, files in os.walk(path):
+            for name in [top] + [os.path.join(top, n) for n in dirs + files]:
+                os.chown(name, *RUNNER)
 
 
 # ------------------------------------------------------------------ helpers
@@ -43,7 +69,7 @@ def run(args, root, timeout=CMD_TIMEOUT, extra_env=None, prefix=()):
     if extra_env:
         env.update(extra_env)
     return subprocess.run(list(prefix) + [PY, TOOL] + list(args), env=env, capture_output=True,
-                          text=True, timeout=timeout)
+                          text=True, timeout=timeout, **AS_RUNNER)
 
 
 def ok(proc, what):
@@ -131,7 +157,8 @@ class Api:
             self.port = free_port()
             self.proc = subprocess.Popen([PY, "-m", "api", "--db", db, "--port", str(self.port)],
                                          cwd=directory, stdout=subprocess.DEVNULL,
-                                         stderr=subprocess.PIPE, start_new_session=True)
+                                         stderr=subprocess.PIPE, start_new_session=True,
+                                         **AS_RUNNER)
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline:
                 if self.proc.poll() is not None:
@@ -161,7 +188,7 @@ class Api:
 
 def migrate(directory, db):
     proc = subprocess.run([PY, "-m", "migrate", "--db", db], cwd=directory, capture_output=True,
-                          text=True, timeout=CMD_TIMEOUT)
+                          text=True, timeout=CMD_TIMEOUT, **AS_RUNNER)
     assert proc.returncode == 0, "migrate in %s failed:\n%s\n%s" % (directory, proc.stdout,
                                                                     proc.stderr)
 
@@ -233,6 +260,7 @@ def kill_strays(root):
 @pytest.fixture
 def tmp():
     d = tempfile.mkdtemp(prefix="srp-")
+    hand_over(d)
     yield d
     kill_strays(os.path.join(d, "root"))
     shutil.rmtree(d, ignore_errors=True)
@@ -310,20 +338,20 @@ def recreate_differently(src, dst, owner):
             os.makedirs(os.path.dirname(full), exist_ok=True)
             with open(full, "wb") as fh:
                 fh.write(data)
-        rng = random.Random(3)
-        for top, dirs, names in os.walk(dst):
-            for name in names + dirs:
-                full = os.path.join(top, name)
-                t = rng.randint(10 ** 8, 2 * 10 ** 9)
-                os.utime(full, (t, t))
-                if owner is not None:
-                    os.chown(full, owner, owner)
         cache = os.path.join(dst, os.path.basename(dst), "__pycache__")
         os.makedirs(cache, exist_ok=True)
         with open(os.path.join(cache, "__main__.cpython-313.pyc"), "wb") as fh:
             fh.write(b"\x00not part of the artifact")
         with open(os.path.join(dst, "stale.pyc"), "wb") as fh:
             fh.write(b"\x00not part of the artifact")
+        rng = random.Random(3)
+        for top, dirs, names in os.walk(dst):
+            for name in sorted(names + dirs):
+                full = os.path.join(top, name)
+                if owner is not None:
+                    os.chown(full, owner, RUNNER[1])
+                t = rng.randint(10 ** 8, 2 * 10 ** 9)
+                os.utime(full, (t, t))
     finally:
         os.umask(old_umask)
 
@@ -336,16 +364,18 @@ def test_M2_reproducible_immutable_artifacts(tmp):
     (same content: success and untouched; different content: non-zero exit and untouched)."""
     root_a = os.path.join(tmp, "root-a")
     root_b = os.path.join(tmp, "root-b")
-    owner = 65534 if os.geteuid() == 0 else None
+    owner = RUNNER[0] if RUNNER else None
     later = ["faketime", "-f", "+400d"] if shutil.which("faketime") else []
     # on tmpfs, directory listings follow creation order, so the reversed copy lists differently
     shm_base = "/dev/shm" if os.access("/dev/shm", os.W_OK) else tmp
     shm_parent = tempfile.mkdtemp(prefix="srp-b-", dir=shm_base)
+    hand_over(shm_parent)
     for service in ("api", "web", "migrate"):
         source = os.path.join(NEW, service)
         a = copy_service(source, os.path.join(tmp, "a-" + service), name=service)
         b = os.path.join(shm_parent, "b-" + service, service)
         os.makedirs(b)
+        hand_over(os.path.dirname(b))
         recreate_differently(a, b, owner)
         info_a = build(root_a, a)
         env_b = {"TZ": "Asia/Tokyo"}
@@ -392,6 +422,7 @@ def test_M3_old_and_new_api_share_database(tmp):
     migrations again changes nothing."""
     db = os.path.join(tmp, "root", "data", "app.db")
     os.makedirs(os.path.dirname(db))
+    hand_over(os.path.join(tmp, "root"))
     old_api = copy_service(os.path.join(OLD, "api"), os.path.join(tmp, "old"))
     old_migrate = copy_service(os.path.join(OLD, "migrate"), os.path.join(tmp, "old"))
     new_api = copy_service(os.path.join(NEW, "api"), os.path.join(tmp, "new"))
@@ -601,7 +632,7 @@ def test_M4_gated_atomic_deploy(tmp):
         env = dict(os.environ, RELEASE_ROOT=root)
         proc = subprocess.Popen([PY, TOOL, "deploy", manifest(tmp, "killed%02d" % i, items)],
                                 env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                start_new_session=True)
+                                start_new_session=True, **AS_RUNNER)
         time.sleep(rng.uniform(0.0, window))
         try:
             os.killpg(proc.pid, signal.SIGKILL)
