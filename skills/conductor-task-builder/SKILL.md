@@ -97,3 +97,6 @@ Work as an autonomous senior engineer, end to end, for every new task:
   Gate checks need one failing case per input (tamper each artifact with another VALID
   archive, not a byte flip that extraction would catch anyway) and both sides of each range.
   Detect leftover processes by the runner uid, not by command-line substrings.
+- Static EV-20 (run 4): no os.urandom, secrets, SystemRandom or unseeded RNG in tests. For
+  out-of-sample cases, seed random.Random from a sha256 of the delivered code: deterministic
+  for identical submissions, different for any change (a lookup table included).

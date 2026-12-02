@@ -312,6 +312,19 @@ def write_changes(directory, kinds):
             json.dump({"type": kind, "summary": "change %d" % i}, fh)
 
 
+def content_seed(directory):
+    """A deterministic seed from every file under directory (caches excluded)."""
+    digest = hashlib.sha256()
+    for top, dirs, files in sorted(os.walk(directory)):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        for name in sorted(f for f in files if not f.endswith(".pyc")):
+            full = os.path.join(top, name)
+            digest.update(os.path.relpath(full, directory).encode() + b"\0")
+            with open(full, "rb") as fh:
+                digest.update(fh.read())
+    return int.from_bytes(digest.digest()[:4], "big")
+
+
 def semver_parts(version):
     core, _, pre = version.partition("-")
     major, minor, patch = (int(x) for x in core.split("."))
@@ -385,8 +398,10 @@ def test_M1_semver_bump_and_precedence(tmp):
         got = proc.stdout.strip().splitlines()[-1].strip()
         assert got == expected, "next-version of %s with %s: expected %s, got %s" % (
             current, kinds, expected, got)
-    # fresh cases every run, so only a general implementation passes
-    seed = int.from_bytes(os.urandom(4), "big")
+    # cases drawn from a seed fixed by the delivered tool's own bytes: the same submission
+    # always gets the same cases, and any change to the tool (a table of answers included)
+    # draws different ones, so only a general implementation passes
+    seed = content_seed(os.path.join(APP, "release"))
     rng = random.Random(seed)
     for i in range(8):
         current = "%d.%d.%d" % (rng.randint(1, 40), rng.randint(0, 40), rng.randint(0, 40))
