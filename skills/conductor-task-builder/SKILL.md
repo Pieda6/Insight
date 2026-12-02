@@ -135,3 +135,7 @@ Work as an autonomous senior engineer, end to end, for every new task:
   and require that commands which must succeed (highest version, same version from 12
   machines) do succeed, not only that successes are recorded.
 - `example/release-channel-promotion/`, `scripts/variants-release-channel-promotion.py`.
+- C1 A6 (authored combination shape) fails 'X succeeds only if A and B and C'. State such
+  rules as independent invariants with their real-world reason ('channels hold only intact
+  releases, in pipeline order, never moved to an older version') and say the command fails
+  when it would break one. The approved task's deploy gates passed A6 for the same reason.

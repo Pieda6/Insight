@@ -20,9 +20,9 @@ Every command exits 0 when it did what it was asked (or that was already done) a
 
 ## Requirements
 
-1. versions prints every published version of SERVICE, lowest first by Semantic Versioning 2.0.0 precedence, which also decides what "higher" means below.
+1. versions prints every published version of SERVICE, lowest first by Semantic Versioning 2.0.0 precedence, which also decides which of two versions is older.
 2. A manifest appears only once every blob it lists is stored with exactly those bytes. Publishing a version again succeeds without changing anything when the content is the same, and fails, leaving the published release as it was, when it differs.
-3. promote moves CHANNEL to VERSION, appending one promote entry, only if VERSION is published with all its blobs intact, has been on the channel below (the order is dev, staging, prod; any published version may enter dev) and is higher than the channel's current version. Promoting the current version again succeeds and changes nothing. Otherwise promote fails and changes nothing.
+3. Channels hold only intact releases, in pipeline order: a channel only ever points at a published version whose blobs are all stored with their bytes; a version reaches staging only after it has been on dev, and prod only after it has been on staging; and a promotion never takes a channel to an older version (going back is what rollback is for). promote moves CHANNEL to VERSION with one promote entry, or, when that would break one of these, fails and changes nothing. Promoting the version a channel already holds succeeds and changes nothing.
 4. rollback undoes the channel's latest promotion that is still in effect (rolling back twice undoes the last two): the channel goes back to the version it held before that promotion, with one rollback entry. With no earlier version to go back to, rollback fails and changes nothing.
 5. Any number of relctl commands run at the same time, on machines that share nothing but the store. The registry always ends as if they had run one after another in some order, each counted once, and each command's exit status says whether it took effect.
 6. All of this holds while the store misbehaves as its README describes: 503 answers, connections dropped before or after a request was carried out, slow answers and short list pages. relctl keeps trying until it knows the outcome.
