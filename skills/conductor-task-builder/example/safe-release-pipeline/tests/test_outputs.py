@@ -11,6 +11,7 @@ the services, the migrations) runs as the unprivileged user "release", which can
 tests or the verifier logs; the reward is decided by this pytest run and written by test.sh.
 """
 import functools
+import http.client as httpclient
 import hashlib
 import io
 import json
@@ -238,6 +239,26 @@ def artifact_tree(path):
 
 
 STARTED_GROUPS = set()  # process groups of the api processes the tests start themselves
+SERVE_PIDS = set()  # release.py serve processes a test is running
+
+
+def _parent(pid):
+    try:
+        with open("/proc/%s/stat" % pid) as fh:
+            return int(fh.read().rsplit(")", 1)[1].split()[1])
+    except (OSError, IndexError, ValueError):
+        return 0
+
+
+def _under_serve(pid):
+    pid = int(pid)
+    for _ in range(64):
+        if pid in SERVE_PIDS:
+            return True
+        if pid <= 1:
+            return False
+        pid = _parent(pid)
+    return False
 
 
 def _alive(pid):
@@ -268,7 +289,7 @@ def stray_apis(root):
         if not _alive(pid):
             continue
         if RUNNER:
-            if uid != RUNNER[0] or group in STARTED_GROUPS:
+            if uid != RUNNER[0] or group in STARTED_GROUPS or _under_serve(pid):
                 continue
         elif marker not in cmd or "release.py" in cmd:
             continue
@@ -1027,3 +1048,261 @@ def test_M6_fleet_all_or_nothing(tmp):
     for n in names:
         complete_release(root, triples, node_link(n))
     assert not stray_apis(root), "rollback left processes running: %s" % stray_apis(root)
+
+
+# ------------------------------------------------------------------ M7 zero-downtime serve
+
+def slow_api(tmp, label, version):
+    """The production api code with GET /slow?ms=N (answers after N ms), given another version."""
+    def edit(src):
+        src = src.replace("import argparse\n", "import argparse\nimport time\n", 1)
+        return src.replace("    def do_GET(self):\n", "    def do_GET(self):\n"
+                           "        if self.path.startswith('/slow?ms='):\n"
+                           "            ms = int(self.path.split('=', 1)[1])\n"
+                           "            time.sleep(ms / 1000.0)\n"
+                           "            return self.reply(200, {'slept': ms, 'version': VERSION})\n", 1)
+    return variant_api(tmp, label, version, edit)
+
+
+class Serve:
+    """release.py serve PORT, started as the runner like every delivered process."""
+
+    def __init__(self, root, port):
+        env = dict(os.environ, RELEASE_ROOT=root)
+        self.port = port
+        self.proc = subprocess.Popen([PY, TOOL, "serve", str(port)], env=env, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.PIPE, start_new_session=True, **AS_RUNNER)
+        STARTED_GROUPS.add(self.proc.pid)
+        SERVE_PIDS.add(self.proc.pid)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            assert self.proc.poll() is None, "serve exited: %s" % self.proc.stderr.read().decode()[-2000:]
+            try:
+                if http(port, "GET", "/healthz", timeout=2)[0] == 200:
+                    return
+            except OSError:
+                pass
+            time.sleep(0.1)
+        raise AssertionError("serve did not answer on port %d" % port)
+
+    def forget(self):
+        STARTED_GROUPS.discard(self.proc.pid)
+        SERVE_PIDS.discard(self.proc.pid)
+
+    def kill_all(self):
+        try:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        self.proc.wait()
+        self.forget()
+
+
+class Load:
+    """Clients of the serve port: every failed or unanswered request is recorded."""
+
+    def __init__(self, port):
+        self.port, self.stop = port, threading.Event()
+        self.failures, self.versions, self.slow = [], [], []
+        self.kept = 0
+        self.lock = threading.Lock()
+        self.threads = [threading.Thread(target=f, daemon=True) for f in
+                        (self.health, self.health, self.users, self.slow_calls, self.slow_calls, self.keepalive)]
+
+    def fail(self, what):
+        with self.lock:
+            self.failures.append((round(time.monotonic(), 3), what))
+
+    def health(self):
+        while not self.stop.is_set():
+            try:
+                st, body = http(self.port, "GET", "/healthz", timeout=30)
+            except Exception as exc:  # noqa: BLE001 - any client error is a failed request
+                self.fail("healthz: %r" % exc)
+                continue
+            if st != 200:
+                self.fail("healthz: %s %s" % (st, body))
+            else:
+                with self.lock:
+                    self.versions.append((time.monotonic(), body.get("version")))
+
+    def users(self):
+        i = 0
+        while not self.stop.is_set():
+            i += 1
+            email = "load%d-%d@example.com" % (os.getpid(), i)
+            try:
+                st, u = http(self.port, "POST", "/users", {"email": email, "fullname": "Load %d" % i}, timeout=30)
+                if st != 201:
+                    self.fail("POST /users: %s %s" % (st, u))
+                    continue
+                st, again = http(self.port, "GET", "/users/%d" % u["id"], timeout=30)
+                if st != 200 or again.get("fullname") != "Load %d" % i:
+                    self.fail("GET /users/%d: %s %s" % (u["id"], st, again))
+                st, dup = http(self.port, "POST", "/users", {"email": email, "fullname": "Dup"}, timeout=30)
+                if st != 409:
+                    self.fail("duplicate POST: %s %s" % (st, dup))
+            except Exception as exc:  # noqa: BLE001
+                self.fail("users: %r" % exc)
+
+    def slow_calls(self):
+        while not self.stop.is_set():
+            start = time.monotonic()
+            try:
+                st, body = http(self.port, "GET", "/slow?ms=1500", timeout=30)
+            except Exception as exc:  # noqa: BLE001
+                self.fail("slow: %r" % exc)
+                continue
+            if st != 200 or body.get("slept") != 1500:
+                self.fail("slow: %s %s" % (st, body))
+            else:
+                with self.lock:
+                    self.slow.append((start, time.monotonic(), body.get("version")))
+
+    def keepalive(self):
+        conn = None
+        while not self.stop.is_set():
+            fresh = conn is None
+            if fresh:
+                conn = httpclient.HTTPConnection("127.0.0.1", self.port, timeout=30)
+            try:
+                conn.request("GET", "/healthz")
+                res = conn.getresponse()
+                body = json.loads(res.read() or b"null")
+                if res.status != 200:
+                    self.fail("keep-alive healthz: %s %s" % (res.status, body))
+                else:
+                    with self.lock:
+                        self.kept += 1
+                if res.getheader("Connection", "").lower() == "close":
+                    conn.close()
+                    conn = None
+            except (httpclient.RemoteDisconnected, ConnectionResetError, BrokenPipeError) as exc:
+                # a server may close an idle persistent connection; a client then reconnects
+                conn.close()
+                conn = None
+                if fresh:
+                    self.fail("keep-alive: %r on a new connection" % exc)
+            except Exception as exc:  # noqa: BLE001
+                self.fail("keep-alive: %r" % exc)
+                conn.close()
+                conn = None
+            time.sleep(0.02)
+
+    def __enter__(self):
+        for t in self.threads:
+            t.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop.set()
+        for t in self.threads:
+            t.join(timeout=40)
+
+    def answered_by(self, version, timeout=2.0):
+        """Within timeout, every healthz answer is from version for one whole second."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self.lock:
+                recent = [v for t, v in self.versions if t > time.monotonic() - 0.3]
+            if recent and all(v == version for v in recent):
+                since = time.monotonic()
+                time.sleep(1.0)
+                with self.lock:
+                    later = [v for t, v in self.versions if t > since]
+                assert later and all(v == version for v in later), (
+                    "after switching to %s, serve still answered with %s" % (version, sorted(set(later))))
+                return
+            time.sleep(0.05)
+        with self.lock:
+            recent = [v for t, v in self.versions if t > time.monotonic() - 1]
+        raise AssertionError("serve did not move to %s within %.0f s (answers: %s)"
+                             % (version, timeout, sorted(set(recent))))
+
+
+# Milestone M7
+def test_M7_serve_without_downtime(tmp):
+    """release.py serve PORT keeps the live release answering on PORT: after a deploy, a
+    rollback or a killed deploy changes the live release, new requests reach it within two
+    seconds, and no request to PORT fails or goes unanswered, including slow ones in flight at
+    the switch and persistent connections; on SIGTERM, or when killed, every process it started
+    stops."""
+    root = os.path.join(tmp, "root")
+    old = builds_for(tmp, root, OLD, "old")
+    new = builds_for(tmp, root, NEW, "new")
+    api_new, migrate_new, web_new = new
+    blue = build(root, slow_api(tmp, "blue", "1.5.8"))
+    green = build(root, slow_api(tmp, "green", "1.5.9"))
+    unhealthy = build(root, variant_api(tmp, "sick", "1.5.10",
+                                        lambda s: s.replace("MIN_SCHEMA = 2", "MIN_SCHEMA = 9999")))
+    rel_blue, rel_green = [blue, migrate_new, web_new], [green, migrate_new, web_new]
+    ok(run(["deploy", manifest(tmp, "base", old)], root), "deploy of the production release")
+    ok(run(["deploy", manifest(tmp, "blue1", rel_blue)], root), "deploy of blue")
+
+    port = free_port()
+    serve = Serve(root, port)
+    switches = []
+    try:
+        with Load(port) as load:
+            load.answered_by("1.5.8", timeout=5)
+            for label, items, version in (("green1", rel_green, "1.5.9"), ("blue2", rel_blue, "1.5.8")):
+                time.sleep(1.0)
+                ok(run(["deploy", manifest(tmp, label, items)], root), "deploy of %s" % label)
+                switches.append(time.monotonic())
+                load.answered_by(version)
+            proc = run(["deploy", manifest(tmp, "sick", [unhealthy, migrate_new, web_new])], root)
+            assert proc.returncode != 0, "deploy of an unhealthy api must fail"
+            time.sleep(1.5)
+            load.answered_by("1.5.8", timeout=0.5)
+            ok(run(["rollback"], root), "rollback")
+            switches.append(time.monotonic())
+            load.answered_by("1.5.9")
+            rng = random.Random(31)
+            for i in range(4):
+                items = rel_blue if i % 2 == 0 else rel_green
+                env = dict(os.environ, RELEASE_ROOT=root)
+                p = subprocess.Popen([PY, TOOL, "deploy", manifest(tmp, "k%02d" % i, items)], env=env,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     start_new_session=True, **AS_RUNNER)
+                time.sleep(rng.uniform(0.0, 1.5))
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.wait()
+                live = status(root)["services"]["api"]
+                load.answered_by(live, timeout=3)
+            ok(run(["deploy", manifest(tmp, "green9", rel_green)], root), "deploy of green")
+            switches.append(time.monotonic())
+            load.answered_by("1.5.9")
+            time.sleep(1.0)
+        assert not load.failures, "requests to serve failed: %s" % load.failures[:5]
+        spanning = [s for s in load.slow if any(s[0] < t < s[1] for t in switches)]
+        assert spanning, "no slow request was in flight at a switch (the load was too light)"
+        assert len(load.slow) >= 10 and len(load.versions) >= 200 and load.kept >= 100, (
+            "too little load got through: %d slow, %d healthz, %d keep-alive"
+            % (len(load.slow), len(load.versions), load.kept))
+        assert not stray_apis(root), "processes left outside serve: %s" % stray_apis(root)
+
+        # SIGTERM: serve stops everything it started and exits
+        serve.proc.send_signal(signal.SIGTERM)
+        try:
+            serve.proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            raise AssertionError("serve did not exit within 20 s of SIGTERM")
+        time.sleep(0.5)
+        serve.forget()
+        assert not stray_apis(root), "serve left processes after SIGTERM: %s" % stray_apis(root)
+    finally:
+        serve.kill_all()
+
+    # killed: whatever serve started stops with it
+    second = Serve(root, free_port())
+    try:
+        os.kill(second.proc.pid, signal.SIGKILL)
+        second.proc.wait()
+        time.sleep(1.0)
+        second.forget()
+        assert not stray_apis(root), "processes outlived a killed serve: %s" % stray_apis(root)
+    finally:
+        second.kill_all()

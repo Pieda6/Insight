@@ -130,6 +130,27 @@ FLEET_V = {
 FLEET_ALT = {"alt-rolling-fleet-exact-revert": rolling_with("lambda l, p: switch(l, p) if p else os.unlink(l)")}
 
 V.update(FLEET_V)
+RETIRE_OLD = """    def retire(old):
+        deadline = time.monotonic() + DRAIN_TIMEOUT
+        while time.monotonic() < deadline:
+            with lock:
+                if old.inflight == 0:
+                    break
+            time.sleep(0.02)
+        old.stop()"""
+V["serve-kills-old-at-once"] = ([(R, RETIRE_OLD, "    def retire(old):\n        old.stop()")], ["M7"])
+V["serve-restarts-in-place"] = ([(R, "                try:\n                    new = Backend(release, env)",
+                                  "                if current is not None:\n                    with lock:\n                        state['backend'] = None\n                    current.stop()\n                try:\n                    new = Backend(release, env)")], ["M7"])
+V["serve-switches-before-healthy"] = ([(R, "preexec_fn=_die_with_parent, env=dict(os.environ, **env))\n        deadline",
+                                        "preexec_fn=_die_with_parent, env=dict(os.environ, **env))\n        return\n        deadline")], ["M7"])
+V["serve-children-outlive-kill"] = ([(R, "preexec_fn=_die_with_parent, env=dict(os.environ, **env))\n        deadline",
+                                      "start_new_session=True, env=dict(os.environ, **env))\n        deadline")], ["M7"])
+V["serve-sigterm-no-cleanup"] = ([(R, "preexec_fn=_die_with_parent, env=dict(os.environ, **env))\n        deadline",
+                                   "start_new_session=True, env=dict(os.environ, **env))\n        deadline"),
+                                  (R, "    def terminate(signum, frame):\n        stopping.set()", "    def terminate(signum, frame):\n        os._exit(0)\n        stopping.set()")], ["M7"])
+V["serve-polls-slowly"] = ([(R, "            stopping.wait(0.1)", "            stopping.wait(5.0)")], ["M7"])
+V["serve-hides-4xx"] = ([(R, "                data = res.read()\n                conn.close()", "                data = res.read()\n                conn.close()\n                if res.status >= 400:\n                    res.status = 502")], ["M7"])
+ALT_SERVE = {"alt-serve-fixed-grace": [(R, RETIRE_OLD, "    def retire(old):\n        time.sleep(3)\n        old.stop()")]}
 SWITCH_OLD = '''    tmp = os.path.join(folder, ".current-%d" % os.getpid())
     with contextlib.suppress(FileNotFoundError):
         os.unlink(tmp)
@@ -198,6 +219,7 @@ ALTS = {
                                  (API, '"UPDATE users SET display_name = ?, fullname = ? WHERE id = ?",\n                         (data[NAME], data[NAME], int(m.group(1))))', '"UPDATE users SET display_name = ? WHERE id = ?",\n                         (data[NAME], int(m.group(1))))')],
 }
 ALTS.update(FLEET_ALT)
+ALTS.update(ALT_SERVE)
 if len(sys.argv) > 1 and sys.argv[1] == "alts":
     for n, edits in ALTS.items():
         run(n, edits, ["M1", "M2", "M3", "M4", "M5"], "pass")

@@ -108,3 +108,8 @@ Work as an autonomous senior engineer, end to end, for every new task:
 - From the approved task: difficulty comes from failure modes (outages, config drift, kills,
   membership changes) where each wrong design is one some solver would pick, stated as
   outcomes; add one behavioural check per solver mistake.
+- Run 7 (Pass@2 3/3 with the fleet milestone): solvers wrote the 700-line tool in 17 to 28
+  steps (5 to 7 minutes). Fully stated checklists, however long, do not lower the solve rate;
+  only an intrinsically hard core does (here M7: serve with zero failed requests across
+  release changes, in-flight drain, keep-alive, children that die with it). Check trajectory
+  step counts early: a fast solve means the task needs a harder core, not more items.

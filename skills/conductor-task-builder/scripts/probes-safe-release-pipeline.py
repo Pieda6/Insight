@@ -122,5 +122,30 @@ def rollback_after_kill(rounds=10):
     return "ok"
 
 
+
+def hardlinks():
+    """Same files and contents; in one copy two identical files are hard links of each other."""
+    tmp = tempfile.mkdtemp(prefix="probe-"); t.hand_over(tmp)
+    infos = []
+    for label, linked in (("a", False), ("b", True)):
+        d = t.copy_service(os.path.join(t.NEW, "web"), os.path.join(tmp, label))
+        one = os.path.join(d, "static", "logo-light.svg")
+        two = os.path.join(d, "static", "logo-dark.svg")
+        with open(one, "w") as fh:
+            fh.write("<svg xmlns='http://www.w3.org/2000/svg'/>\n")
+        if linked:
+            os.link(one, two)
+        else:
+            shutil.copyfile(one, two)
+        t.hand_over(d)
+        infos.append(t.build(os.path.join(tmp, "root-" + label), d))
+    if infos[0]["sha256"] != infos[1]["sha256"]:
+        return "FAIL differ"
+    got = t.artifact_tree(infos[1]["path"])
+    if got.get("static/logo-dark.svg") != got.get("static/logo-light.svg"):
+        return "FAIL link stored without content"
+    return "ok"
+
+
 if __name__ == "__main__":
     print(globals()[sys.argv[1]]())

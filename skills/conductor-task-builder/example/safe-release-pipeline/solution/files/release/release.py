@@ -8,6 +8,8 @@ Usage (RELEASE_ROOT selects the release area, default /srv/accounts):
   release.py deploy MANIFEST      make the release in MANIFEST live under $RELEASE_ROOT/current
   release.py rollback             make the previous live release live again
   release.py status               the live release as JSON
+  release.py serve PORT [NODE]    serve the live release (of NODE) on 127.0.0.1:PORT, following
+                                  every change of it without failing a request
 
 Layout of RELEASE_ROOT:
   artifacts/<service>/<version>.tar.gz   immutable, reproducible build outputs
@@ -22,6 +24,7 @@ import contextlib
 import ctypes
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -33,8 +36,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.environ.get("RELEASE_ROOT", "/srv/accounts")
 SERVICES = ("api", "migrate", "web")
@@ -467,11 +472,158 @@ def cmd_status():
     print(json.dumps(out))
 
 
+# ---------------------------------------------------------------- serve
+
+HOP_HEADERS = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade",
+               "te", "trailer", "content-length", "server", "date", "host"}
+DRAIN_TIMEOUT = 120.0
+
+
+class Backend:
+    """One api process of one release, and the requests it is answering."""
+
+    def __init__(self, release, env):
+        self.release = release
+        self.inflight = 0
+        api_dir = path("releases", release, "api")
+        version = read_version(api_dir)
+        self.port = free_port()
+        self.proc = subprocess.Popen([sys.executable, "-m", "api", "--db", path("data", "app.db"),
+                                      "--port", str(self.port)], cwd=api_dir,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     preexec_fn=_die_with_parent, env=dict(os.environ, **env))
+        deadline = time.monotonic() + HEALTH_TIMEOUT
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                break
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:%d/healthz" % self.port, timeout=2) as res:
+                    if res.status == 200 and json.loads(res.read() or b"{}").get("version") == version:
+                        return
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.05)
+        self.stop()
+        raise ReleaseError("api of %s did not become healthy" % release)
+
+    def stop(self):
+        with contextlib.suppress(OSError):
+            self.proc.kill()
+        self.proc.wait()
+
+
+def cmd_serve(port, node=None):
+    nodes = fleet()
+    if node is None:
+        if nodes[0][0] is not None:
+            raise ReleaseError("with a fleet, serve needs a node name")
+        env, link = {}, nodes[0][2]
+    else:
+        match = [(e, l) for n, e, l in nodes if n == node]
+        if not match:
+            raise ReleaseError("node %s is not in fleet.json" % node)
+        env, link = match[0]
+    lock = threading.Lock()
+    state = {"backend": None}
+
+    class Proxy(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def forward(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else None
+            with lock:
+                backend = state["backend"]
+                if backend is not None:
+                    backend.inflight += 1
+            if backend is None:
+                data = json.dumps({"error": "no live release"}).encode()
+                self.send_response(503)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", backend.port, timeout=DRAIN_TIMEOUT)
+                headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_HEADERS}
+                conn.request(self.command, self.path, body=body, headers=headers)
+                res = conn.getresponse()
+                data = res.read()
+                conn.close()
+            finally:
+                with lock:
+                    backend.inflight -= 1
+            self.send_response(res.status)
+            for key, value in res.getheaders():
+                if key.lower() not in HOP_HEADERS:
+                    self.send_header(key, value)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        do_GET = do_POST = do_PATCH = do_PUT = do_DELETE = forward
+
+    ThreadingHTTPServer.daemon_threads = True
+    ThreadingHTTPServer.allow_reuse_address = True
+    server = ThreadingHTTPServer(("127.0.0.1", int(port)), Proxy)
+    stopping = threading.Event()
+
+    def retire(old):
+        deadline = time.monotonic() + DRAIN_TIMEOUT
+        while time.monotonic() < deadline:
+            with lock:
+                if old.inflight == 0:
+                    break
+            time.sleep(0.02)
+        old.stop()
+
+    def follow():
+        while not stopping.is_set():
+            release = node_release(link)
+            current = state["backend"]
+            if release and os.path.isdir(path("releases", release)) and (
+                    current is None or current.release != release):
+                try:
+                    new = Backend(release, env)
+                except (ReleaseError, OSError):
+                    new = None
+                if new is not None:
+                    with lock:
+                        old, state["backend"] = state["backend"], new
+                    if old is not None:
+                        threading.Thread(target=retire, args=(old,), daemon=True).start()
+            stopping.wait(0.1)
+        with lock:
+            backend = state["backend"]
+        if backend is not None:
+            retire(backend)
+
+    def terminate(signum, frame):
+        stopping.set()
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, terminate)
+    signal.signal(signal.SIGINT, terminate)
+    follower = threading.Thread(target=follow)
+    follower.start()
+    try:
+        server.serve_forever()
+    finally:
+        stopping.set()
+        follower.join()
+        server.server_close()
+
+
 def main(argv):
     commands = {"next-version": (cmd_next_version, 1), "versions": (cmd_versions, 1),
                 "build": (cmd_build, 1), "deploy": (cmd_deploy, 1),
-                "rollback": (cmd_rollback, 0), "status": (cmd_status, 0)}
-    if len(argv) < 2 or argv[1] not in commands or len(argv) - 2 != commands[argv[1]][1]:
+                "rollback": (cmd_rollback, 0), "status": (cmd_status, 0), "serve": (cmd_serve, 1)}
+    if len(argv) < 2 or argv[1] not in commands or not (
+            commands[argv[1]][1] <= len(argv) - 2 <= commands[argv[1]][1] + (argv[1] == "serve")):
         print(__doc__, file=sys.stderr)
         return 2
     func, _ = commands[argv[1]]
