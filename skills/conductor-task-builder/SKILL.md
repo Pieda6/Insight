@@ -116,3 +116,6 @@ Work as an autonomous senior engineer, end to end, for every new task:
 - Static (run 8): instruction.md must be at most 1500 Qwen3 tokens. Budget about 1.5 tokens
   per word for this kind of text (945 words came to about 1430); trim wording, never
   requirements, and keep a 50+ token margin.
+- C1 run 9: conductor_milestones_in_tests and conductor_design_figures read the test file's
+  module docstring. After adding milestones, update EVERY count: test docstring, task.toml
+  verification_explanation, task_design rows (grep for 'test_M1 ..', 'Five tests' etc.).

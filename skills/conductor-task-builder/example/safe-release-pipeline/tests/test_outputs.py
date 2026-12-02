@@ -4,7 +4,8 @@ Every check drives the delivered release tool (/app/release/release.py) through 
 line with a fresh RELEASE_ROOT, and the delivered services over HTTP. The production release
 (api 1.4.0, web 2.0.0, migrate 1.0.0) comes from fixtures/previous, a copy baked into this
 image, so the old api the tests run is the real one whatever the agent changed under /app.
-One test per task milestone (test_M1 .. test_M5).
+One test per task milestone, seven in all (test_M1 .. test_M7): versions, artifacts, the
+shared database, gated deploys, rollback, fleet deploys (M6) and serve without downtime (M7).
 
 When the verifier runs as root, every process started from delivered code (the release tool,
 the services, the migrations) runs as the unprivileged user "release", which cannot write the
