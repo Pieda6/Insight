@@ -113,3 +113,6 @@ Work as an autonomous senior engineer, end to end, for every new task:
   only an intrinsically hard core does (here M7: serve with zero failed requests across
   release changes, in-flight drain, keep-alive, children that die with it). Check trajectory
   step counts early: a fast solve means the task needs a harder core, not more items.
+- Static (run 8): instruction.md must be at most 1500 Qwen3 tokens. Budget about 1.5 tokens
+  per word for this kind of text (945 words came to about 1430); trim wording, never
+  requirements, and keep a 50+ token margin.
