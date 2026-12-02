@@ -1,0 +1,105 @@
+{
+  "persona": "P01",
+  "workstream": "W6",
+  "who_i_am": "Independent technology practitioner with experience in web applications, automation and digital products. Backend engineering areas relevant to this task include database management, application reliability, service integration and deployment automation.",
+  "name": "Backend Release Engineering and Deployment Reliability",
+  "description": "Preparing backend services for production releases while maintaining database compatibility, artifact integrity and service availability.",
+  "seniority_level": "Mid-to-senior backend engineering. Senior engineers typically oversee migration safety, deployment architecture and rollback decisions.",
+  "how_often": "During scheduled releases, infrastructure updates and emergency patches.",
+  "time_to_complete": "Estimated 4 to 8 hours of engineering effort, depending on complexity.",
+  "starts_from": "Existing production services, proposed application changes, database migrations and release automation scripts.",
+  "delivers": "Validated release artifacts, compatible database migrations, deployment tooling, automated verification and rollback capabilities.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Release preparation and artifact management",
+      "goal": "Produce consistent, reproducible and immutable release artifacts.",
+      "how_i_do_it": "Inspect service dependencies, validate semantic versions, standardize packaging and prevent existing release artifacts from being overwritten.",
+      "before_moving_on": "Verify version ordering, artifact checksums and reproducibility across repeated builds.",
+      "milestones": [
+        "M1",
+        "M2"
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Database migration and compatibility",
+      "goal": "Introduce database schema changes without breaking existing application versions.",
+      "how_i_do_it": "Evaluate backward compatibility, use additive schema changes where appropriate, synchronize legacy and replacement fields, and validate mixed-version application behavior.",
+      "before_moving_on": "Confirm that both application versions can read and write data correctly against the migrated database.",
+      "milestones": [
+        "M3"
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Deployment and recovery",
+      "goal": "Deploy releases safely and recover from failures without losing application data.",
+      "how_i_do_it": "Validate release artifacts, perform health checks, switch active releases atomically, manage interrupted deployments and select rollback targets based on successful deployment history.",
+      "before_moving_on": "Test successful deployments, failed deployments, interrupted processes and rollback behavior.",
+      "milestones": [
+        "M4",
+        "M5"
+      ]
+    }
+  ],
+  "milestones": [
+    {
+      "id": "M1",
+      "result": "Correct release version selection and ordering.",
+      "phase": "P1",
+      "depends_on": [],
+      "what_it_takes": "Validate and compare semantic versions numerically.",
+      "acceptance_criteria": "Versions are ordered correctly, including multidigit version components.",
+      "easily_missed": "Lexicographic sorting puts multidigit version components in the wrong order, so a later minor release can sort before an earlier one.",
+      "effort": "20 to 40 minutes."
+    },
+    {
+      "id": "M2",
+      "result": "Deterministic and immutable release packages.",
+      "phase": "P1",
+      "depends_on": [
+        "M1"
+      ],
+      "what_it_takes": "Normalize archive metadata, file ordering and compression behavior.",
+      "acceptance_criteria": "Identical source inputs produce identical artifact hashes, and published artifacts cannot be silently overwritten.",
+      "easily_missed": "Archive timestamps and filesystem traversal order introduce nondeterministic output.",
+      "effort": "45 to 60 minutes."
+    },
+    {
+      "id": "M3",
+      "result": "Both legacy and updated API versions operate against the same database.",
+      "phase": "P2",
+      "depends_on": [],
+      "what_it_takes": "Implement compatible schema changes, data synchronization and migration execution.",
+      "acceptance_criteria": "Cross-version reads and writes succeed without losing existing records.",
+      "easily_missed": "Renaming a database column appears correct for the new application but breaks older instances still serving traffic.",
+      "effort": "60 to 120 minutes."
+    },
+    {
+      "id": "M4",
+      "result": "Failed or interrupted deployments do not expose partially activated releases.",
+      "phase": "P3",
+      "depends_on": [
+        "M2",
+        "M3"
+      ],
+      "what_it_takes": "Stage releases, validate integrity, perform health checks and atomically activate successful deployments.",
+      "acceptance_criteria": "The previous healthy release remains available whenever deployment fails before activation.",
+      "easily_missed": "Updating the active release before validation creates an inconsistent production state.",
+      "effort": "60 to 90 minutes."
+    },
+    {
+      "id": "M5",
+      "result": "Reliable recovery to a previously successful application release.",
+      "phase": "P3",
+      "depends_on": [
+        "M4"
+      ],
+      "what_it_takes": "Maintain deployment history, distinguish successful and failed releases, and preserve persistent database state.",
+      "acceptance_criteria": "Rollback restores a healthy application version without deleting subsequently created user records.",
+      "easily_missed": "Selecting rollback targets by release identifier rather than successful deployment history can reactivate a failed release.",
+      "effort": "45 to 90 minutes."
+    }
+  ]
+}

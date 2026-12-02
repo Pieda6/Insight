@@ -119,3 +119,19 @@ Work as an autonomous senior engineer, end to end, for every new task:
 - C1 run 9: conductor_milestones_in_tests and conductor_design_figures read the test file's
   module docstring. After adding milestones, update EVERY count: test docstring, task.toml
   verification_explanation, task_design rows (grep for 'test_M1 ..', 'Five tests' etc.).
+
+## Second task: release-channel-promotion (built after safe-release-pipeline stayed too easy)
+
+- Hard core chosen up front: a release registry on an S3-style store that fails ambiguously
+  (503, connections dropped before or after a write took effect, slow, short list pages).
+  Solvers must find out from the store whether their own write landed (operation id in the
+  record); a naive retry of a rollback rolls back twice. Same shape as the approved task's
+  failover cases. Fits the existing workstream (version ordering, immutable artifacts, atomic
+  promotion, rollback by history) without touching workstream.json.
+- Verifier store is the task's own copy with seeded faults plus an admin view that bypasses
+  them; outcomes are compared with a model of serial execution.
+- Concurrency needs a slow store (delay 60 ms) or read-modify-write races never overlap.
+- Close the local-lock cheat: run concurrent commands as two users with private HOME/TMPDIR,
+  and require that commands which must succeed (highest version, same version from 12
+  machines) do succeed, not only that successes are recorded.
+- `example/release-channel-promotion/`, `scripts/variants-release-channel-promotion.py`.
