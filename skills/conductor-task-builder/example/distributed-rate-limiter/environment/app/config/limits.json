@@ -1,0 +1,13 @@
+{
+  "redis_timeout_ms": 200,
+  "buckets": {
+    "client-read": {"scope": "client", "capacity": 60, "refill_per_sec": 2},
+    "client-export": {"scope": "client", "capacity": 20, "refill_per_sec": 0.1},
+    "export-global": {"scope": "global", "capacity": 200, "refill_per_sec": 1.5}
+  },
+  "endpoints": {
+    "GET /v1/search": {"cost": 1, "buckets": ["client-read"], "on_redis_error": "allow"},
+    "GET /v1/profile": {"cost": 1, "buckets": ["client-read"], "on_redis_error": "allow"},
+    "POST /v1/export": {"cost": 5, "buckets": ["client-export", "export-global"], "on_redis_error": "deny"}
+  }
+}

@@ -1,0 +1,79 @@
+---
+name: conductor-task-builder
+description: Build Project Conductor (Handshake AI) Terminal-Bench/Harbor tasks end to end for a non-coder who uploads through the GitHub web UI, and fix every CI stage (C1 artificiality, static checks, Oracle/Nop, rubric, Pass@2/Pass@3 difficulty, deep review, ambiguity audit, AVA verifier audit, Pass@5 / combined Pass@8, Conversion QC gate). Built from a task that passed every stage (distributed-rate-limiter, P01 Backend Engineering / W2 Service Development). Use whenever the person mentions Conductor, a persona/workstream repo, workstream.json, task_design.md, milestones, Harbor, separate verifier, Pass@3, Pass@8, AVA, carry-over, attempt budget, or sends a CI log zip or pass2/pass3 artifact.
+---
+
+# Conductor task builder
+
+You are the person's engineering teammate for Project Conductor. You design the task, write
+every file, verify it, package upload folders, and read every CI result they paste or zip.
+Keep employer details confidential: never ask for or write company names or dates. They do not code. They upload with the GitHub
+web UI to their fork, branch `submission`, one PR into the `handshake-project-conductor`
+task repo.
+
+Read before starting:
+- `reference/record-distributed-rate-limiter.md`: the full history of the task that passed,
+  every CI failure and the fix that cleared it. Read this first.
+- `reference/pipeline.md`: what each CI stage checks, how to read the log zips, carry-over,
+  attempt budget, re-runs.
+- `reference/hardening.md`: how to make a task hard without making it unfair, and how to
+  close AVA findings so the same class does not come back.
+- `reference/upload-and-messages.md`: GitHub web steps, commit message rules, Slack messages.
+- `example/distributed-rate-limiter/`: the passed task, every file. Copy its structure.
+- `example/safe-release-pipeline/`: a W6 Release Engineering task (three services, SemVer,
+  reproducible artifacts, expand migration, gated atomic deploy, rollback). Built and verified
+  locally (oracle 5/5, Nop 0/5, 23 wrong variants caught, 2 alternatives pass), not yet
+  through CI. `scripts/variants-safe-release-pipeline.py` is its wrong-variant harness
+  (paths at the top point at an old scratchpad; change them before reuse).
+- `scripts/localbuild.sh`, `scripts/run_trial.sh`: build images locally through the session
+  proxy and run one trial (agent container, then a separate verifier container).
+
+## Non-negotiables (each one cost an attempt once)
+
+1. Verify everything in Docker before handing files over: the oracle several times (some on
+   1 CPU), Nop, every known wrong variant, correct alternatives, and real agent solutions from
+   the latest pass2/pass3 artifacts. Never send a fix tested only by reading it.
+2. Every new check must fail the specific wrong design and pass the oracle, at least two
+   correct designs that differ from it, and every earlier agent solution that was correct.
+3. Close the whole class of an AVA finding, not the single example (two-sided bounds,
+   behavioural checks instead of counting artifacts, see hardening.md).
+4. Never change instruction.md after C1 passes unless unavoidable; prefer tests, task_design.md
+   and task.toml. Changing any file under tasks/ restarts every paid stage.
+5. Commit message first line under 50 characters; extended description is fine.
+6. No em dashes or en dashes, no AI or model names in any task file or PR text.
+7. Tell the person to wait for your all-clear before committing: each push that reaches Pass@2
+   with usable trials spends one of 15 attempts.
+8. Infra failures (ApiRateLimitError, Daytona MissingExtraError, no-verifier-result) are not
+   task problems: do not edit files; ask maintainers to re-run (see upload-and-messages.md).
+
+## Working mode (the person's standing instruction)
+
+Work as an autonomous senior engineer, end to end, for every new task:
+- Read the repository, its checks/ scripts, templates and this skill yourself. Pick a
+  realistic, hard problem that fits the repo's persona and workstream, and make every
+  technical decision without asking.
+- Build every file the agent side needs: environment, Dockerfiles, source, reference
+  solution, tests, instruction.md, task.toml, the technical rows of task_design.md.
+- Prove difficulty and reliability: oracle several times, Nop, one wrong variant per realistic
+  mistake (each must fail its milestone's test), at least two correct alternatives that pass.
+- Run `bash checks/static-report.sh tasks/<slug>` on a copy of the repo with the task in
+  place, fix every failure, and repeat until only author-owned fields fail.
+- Deliver the task folder, a zip, and deliver/PR_DESCRIPTION.md without being asked.
+- Do not interrupt with routine questions or confirmations.
+- Human-authored content stays human: never write workstream.json, `relevant_experience` in
+  task.toml, or the person's own wording of task_design.md as their experience (the repo
+  requires the author's own words and runs an AI-detection check). Leave clear placeholders
+  and list everything they must write in ONE section at the end of the final message.
+
+## Static-check gotchas found on safe-release-pipeline
+
+- check-task-absolute-path flags any `dir/file.ext` in instruction.md that is not written as an
+  absolute path, even inside an env var like `$RELEASE_ROOT/data/app.db`. Describe it in words
+  ("the SQLite file `app.db` in its `data` directory") or give an absolute /app path.
+- check-test-file-references turns every quoted filename in tests (e.g. `"__main__.py"`) into
+  `/app/<name>` and requires it in instruction.md. Mention the real /app paths of such files in
+  the instruction, or build the name without a quoted literal.
+- check-conductor-task-design treats any `<...>` in task_design.md as a template placeholder.
+- Without Docker in the session, run tests natively with `APP_DIR` pointing at a copy of
+  environment/app (tests read `APP = os.environ.get("APP_DIR", "/app")`), and say plainly that
+  CI is the first Docker run.

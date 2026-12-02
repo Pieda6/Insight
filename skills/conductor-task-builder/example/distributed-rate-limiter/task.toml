@@ -1,0 +1,31 @@
+artifacts = ["/app/"]  # the grader runs the delivered gateway code from /app
+
+schema_version = "2.0"
+
+[task]
+name = "conductor/distributed-rate-limiter"
+description = "Move an API gateway's in-memory token-bucket rate limiter onto a three-shard Redis Cluster so every limit holds exactly across several instances, with per-client state spread over the shards, under clock skew, key expiry and shard outages."
+
+[metadata]
+difficulty_explanation = "The work is moving a single-process rate limiter that is already correct onto a sharded, replicated Redis Cluster without changing any answer it gives. Approaches that look right work on one Redis node and in light testing, and only go wrong when many instances race, when one request's buckets live on different shards, when host clocks disagree, when keys expire, when a shard hangs or restarts, or when a master fails over. None of those mistakes raises an error; clients simply get slightly more or fewer requests than their limits, so the expert has to reason about each case rather than rely on a quick test. Senior backend engineers who run shared-state services in production do this work before scaling an API out; the limit files here are synthetic but shaped like real gateway limits."
+solution_explanation = "The reference solution replaces gateway/limiter.py with a limiter whose state lives in the cluster, keeps every decision atomic where Redis allows it, coordinates the rest so each request gets the same answer the single-process limiter would give, ties refill and expiry to the store rather than the hosts, bounds each request's time against the store, and only admits a fail-closed request once its admission is safe from a failover. gateway/app.py returns the 503 for fail-closed endpoints when the limiter cannot decide. The details are in solution/limiter.py."
+verification_explanation = "The verifier copies the delivered /app, starts its own Redis Cluster of three masters with one replica each and three gateway instances (as an unprivileged user when run as root; two under faketime at +1 hour and -50 minutes for the clock test), writes its own limits files and drives the instances over HTTP. It checks exact admission counts under 200 to 280 concurrent requests, that per-client state is spread over every master (with each master paused in turn, only the keys whose state is on it fall back), refill across skewed clocks, all-or-nothing behaviour across a client bucket and a global bucket on different shards in both listing orders (sequentially and with 200 concurrent requests, including that refused requests left client tokens untouched and that 400 concurrent refused requests never crowd out requests that fit), continuous refill and Retry-After when the slower bucket is on either shard, key expiry read with PTTL on every master plus a check that expiry never re-admits early, and outage behaviour: one shard paused (keys on it fall back within 0.5 s, keys elsewhere stay exactly limited), all shards paused (allow 200, deny 503, within 0.5 s), all shards restarted empty (limits back 1 s after the cluster is healthy), every master returning errors (fallback), every master slow but answering inside the budget (no fallback), a paused replica (deny admissions answered 503 within 0.5 s), and a replica link cut before the master is killed and the replica promoted (the key is admitted exactly its capacity in total). Counts are exact where no refill can happen during the test; refill-based checks use wide margins. Seven tests, one per task milestone."
+category = "Software"
+subcategory = "Systems"
+tags = ["redis", "redis-cluster", "replication", "rate-limiting", "lua", "distributed-systems"]
+expert_time_estimate_hours = 5
+relevant_experience = "Senior backend engineer who builds Python services backed by Redis, including designing, implementing and verifying a distributed token-bucket API rate limiter for an API running on multiple servers (atomic Lua refill and consume, Redis server clock, key expiry when buckets are full, per-endpoint fail-open or fail-closed when Redis is unavailable)."
+
+[verifier]
+timeout_sec = 600.0
+environment_mode = "separate"
+
+[agent]
+timeout_sec = 28800.0
+
+[environment]
+build_timeout_sec = 600.0
+cpus = 2
+memory_mb = 2048
+storage_mb = 10240
+gpus = 0

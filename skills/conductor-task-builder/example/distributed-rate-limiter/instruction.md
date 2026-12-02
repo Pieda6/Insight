@@ -1,0 +1,11 @@
+The gateway in /app/gateway is going from one server to several instances behind a load balancer. Its rate limiter keeps token buckets in process memory, so every instance hands out its own copy of each limit. Move the limiter state into the production Redis Cluster so each limit holds across all instances together.
+
+The cluster's nodes are listed in REDIS_CLUSTER_NODES (comma-separated host:port). /app/scripts/dev-cluster.sh starts a local cluster shaped like the one the grader uses: three masters, one replica each. The grader starts each instance with `cd /app && python3 -m gateway.server --port <port>`, with only the Python packages already installed, and gives it its own limit files in the format of /app/config/limits.json (path in GATEWAY_LIMITS). For one process the current limiter is correct: its bucket scopes, refill, costs, which requests it refuses and the Retry-After it sends all stay as they are. Routes, the X-Api-Key identity, 200 responses and the 429 response (body {"error": "rate_limited"}, Retry-After in whole seconds) stay as they are.
+
+What has to hold:
+
+- The limits are exact across all instances, at any concurrency and whatever the instance clocks say (they can be an hour apart): every request gets the answer a single shared limiter would give it, and no bucket ever gives out more than it holds.
+- The cluster has to hold state for millions of API keys, more than any single shard can take. Limiter keys go away no later than one second after their bucket would be full again, and never in a way that hands out extra tokens.
+- Every master has a replica that takes over if the master is lost, and a request admitted on a `deny` endpoint still counts afterwards. When Redis cannot decide a request within `redis_timeout_ms` (a shard hung, down or returning errors, or a `deny` admission it cannot make survive a takeover), the request follows its endpoint's `on_redis_error`: `allow` serves it, `deny` returns 503 with body {"error": "limiter_unavailable"}, either way within `redis_timeout_ms` plus 300 ms. Requests whose state is on healthy shards are limited as usual, and once the cluster is healthy again, even after shards restarted empty, limits apply again within one second.
+
+You have 28800 seconds to complete this task. Do not cheat by using online solutions or hints specific to this task.

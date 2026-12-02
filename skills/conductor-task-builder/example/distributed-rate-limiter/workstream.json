@@ -1,0 +1,121 @@
+{
+  "persona": "P01",
+  "workstream": "W2",
+  "who_i_am": "I am a senior backend engineer. I build backend services in Python with Redis and own a feature from system design through implementation, testing and verification. One recent piece of work was a distributed rate limiter for an API that runs on several servers.",
+  "name": "Building shared-state features into a multi-instance API service",
+  "description": "Adding features whose state has to be shared by every instance of a horizontally scaled API: rate limits, quotas, counters, short-lived locks. On one server these features are easy and often already exist in process memory. Once the service runs behind a load balancer, the state has to move to a shared store, and the feature has to stay correct under concurrent requests from many instances, hosts with different clocks, keys that expire, and a store that can be slow or down. Getting it wrong is silent: clients get more or less than their limit and nothing errors.",
+  "seniority_level": "Senior backend engineer. A mid-level engineer can do the porting work, but a senior owns the decisions about atomicity, which clock to trust, expiry, and what each endpoint does when the store fails, because those are the parts that break in production.",
+  "how_often": "A few times a year as a full feature, and smaller changes to existing limiters or quotas most months. Usually tied to a scaling deadline, such as adding instances before a traffic peak.",
+  "time_to_complete": "Two to five working days for one feature: about a day for the design and contract, one to two days to build, and one to two days of concurrency and failure testing before rollout.",
+  "starts_from": "A working single-instance feature with its state in process memory, the plan to run several instances, a shared store (usually a sharded Redis Cluster), and the limit configuration product or platform teams already rely on.",
+  "delivers": "The feature running on the shared store with its limits unchanged, tests that prove exact counts under concurrency and failure, and rollout notes for the platform team: configuration, per-endpoint failure policy and what to watch after release.",
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Contract and store design",
+      "goal": "The requested behaviour is written down precisely enough to test, and every limit has a design on the shared store: key layout, which keys share a slot, which clock, expiry, and the failure budget.",
+      "how_i_do_it": "The platform and product teams tell me what the limits must guarantee; I write each guarantee down with a number or a status code attached. Then I list every way the production store differs from a developer laptop: how many nodes, how keys are spread, what happens when one node is slow, gone, wiped or replaced, and how long a request may wait on it. Each of those becomes a case the design has to answer and a test I will run.",
+      "before_moving_on": "Every guarantee has a test I can run, every request type has a key layout and a slot count, and the owner of each endpoint has agreed its fail-open or fail-closed choice.",
+      "milestones": [
+        "M1"
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Build",
+      "goal": "The feature runs on the shared store and meets the contract.",
+      "how_i_do_it": "I design each limiter decision against the case list from the contract phase, one case at a time, and keep a short note of how each one is handled so a reviewer can follow it. I build against a store shaped like production from the first day, not a single local instance, and I keep the gateway hosts out of anything that has to agree across instances.",
+      "before_moving_on": "Every case on the list has a passing integration test against a production-shaped store, including runs where a node is hung, stopped, restarted empty and replaced.",
+      "milestones": [
+        "M2",
+        "M3",
+        "M4"
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Prove and hand over",
+      "goal": "There is evidence the feature is exact under load, clock differences and store failures, and the platform team can run it.",
+      "how_i_do_it": "I fire concurrent requests at several instances and compare the admitted count with the limit exactly. I run a deliberately non-atomic version through the same test to show the test catches races. I shift one instance's clock and check no extra tokens appear. I write the rollout notes.",
+      "before_moving_on": "The counts match the limits exactly in every run, and the rollout notes have been reviewed.",
+      "milestones": [
+        "M5",
+        "M6"
+      ]
+    }
+  ],
+  "milestones": [
+    {
+      "id": "M1",
+      "result": "A written design for every limit on the shared store: key layout, the slots one request touches, the clock used for refill, the expiry rule, and the per-request time budget against the store.",
+      "phase": "P1",
+      "depends_on": [],
+      "what_it_takes": "Listing every bucket and endpoint, working out which buckets one request touches and where their keys land, choosing the clock and expiry, and agreeing the failure budget with endpoint owners.",
+      "acceptance_criteria": "For each endpoint the design says which keys are read and written, on how many shards, how long the store may take, and what the endpoint returns when it takes longer.",
+      "easily_missed": "Designing and testing against a single Redis node. Everything works there, and the same code fails or quietly behaves differently the first time it runs on a cluster.",
+      "effort": "Half a day to a day; longer when endpoint owners disagree about failing open or closed."
+    },
+    {
+      "id": "M2",
+      "result": "Every admit or reject decision is made in one atomic operation in the shared store, covering all buckets the request touches.",
+      "phase": "P2",
+      "depends_on": [
+        "M1"
+      ],
+      "what_it_takes": "Working out, for every endpoint, which pieces of state one request touches and where they live, and making each decision atomic where the store allows it.",
+      "acceptance_criteria": "Concurrent requests spread across several instances are admitted exactly up to the limit, and a rejected request leaves every bucket unchanged.",
+      "easily_missed": "Testing with one gateway instance or with requests sent one after another. Every design passes that; races only show when many instances fire at once, and they show as counts that are slightly off, not as errors.",
+      "effort": "About a day, more if the store is clustered and keys need to share a slot."
+    },
+    {
+      "id": "M3",
+      "result": "Refill, retry hints and key expiry give the same answers on every instance, whichever instance served the request.",
+      "phase": "P2",
+      "depends_on": [
+        "M2"
+      ],
+      "what_it_takes": "Checking the refill arithmetic, the retry hint and the expiry rule against hand-worked examples, including endpoints whose buckets live on different shards.",
+      "acceptance_criteria": "Hand-worked examples match the limiter on every instance, including instances whose clocks are set wrong on purpose and endpoints with more than one bucket.",
+      "easily_missed": "Testing on a laptop where every process shares one clock, every bucket of an endpoint lives on the same node, and nothing expires during the test. Mistakes in those areas never show there.",
+      "effort": "Half a day to a day."
+    },
+    {
+      "id": "M4",
+      "result": "Each endpoint follows its configured failure policy within the request deadline when the store is slow, down, restarted empty or failing over, recovers on its own, and fail-closed admissions survive a failover.",
+      "phase": "P2",
+      "depends_on": [
+        "M2"
+      ],
+      "what_it_takes": "Agreeing each endpoint's failure policy and time budget with its owner, then breaking the store on purpose in every way it fails in production and checking each endpoint's answer and timing.",
+      "acceptance_criteria": "With the store paused or stopped, fail-open endpoints answer normally and fail-closed endpoints answer 503, both within the deadline; after a restart limits apply again within a second.",
+      "easily_missed": "Testing failure only by stopping a node cleanly. A stopped node refuses connections at once; a hung node, a node restarted empty, and a master replaced by its replica each behave differently, and those are the cases that break limiters in production.",
+      "effort": "Half a day, plus time to agree the deadline."
+    },
+    {
+      "id": "M5",
+      "result": "Test evidence that counts are exact under concurrency across several instances, under clock differences and under store failures.",
+      "phase": "P3",
+      "depends_on": [
+        "M2",
+        "M3",
+        "M4"
+      ],
+      "what_it_takes": "Load tests against several instances, instances with wrong clocks, a hung, restarted and failed-over store, and a deliberately broken build run through the same tests to show they catch it.",
+      "acceptance_criteria": "For example, 200 simultaneous requests against a limit of 50 admit exactly 50; several clients each stay exactly at their limit; the non-atomic build fails the same test.",
+      "easily_missed": "Running the load test against one instance only, which cannot show cross-instance races.",
+      "effort": "One to two days."
+    },
+    {
+      "id": "M6",
+      "result": "Rollout notes delivered to the platform team: configuration, per-endpoint failure policy, and the signals to watch after release.",
+      "phase": "P3",
+      "depends_on": [
+        "M5"
+      ],
+      "what_it_takes": "Writing the notes and walking the on-call engineers through them.",
+      "acceptance_criteria": "On-call can say, for each endpoint, what happens when Redis is down and where they would see it.",
+      "easily_missed": "Leaving the failure policy out of the notes, so on-call learns it during the first Redis incident.",
+      "effort": "A few hours."
+    }
+  ]
+}
