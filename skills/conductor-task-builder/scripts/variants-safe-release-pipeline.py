@@ -74,6 +74,27 @@ V = {
  "rollback-by-name": ([(R, "    target = next((r for r in reversed(entries[:index]) if r != live), None)", "    names = sorted(n for n in os.listdir(path('releases')) if not n.startswith('.'))\n    target = names[names.index(live) - 1] if names.index(live) > 0 else None")], ["M5"]),
  "history-before-health": ([(R, "    if live:\n        record_live(live)  # a deploy killed after activation may not have recorded it\n", ""), (R, "    run_migrations(os.path.join(final, \"migrate\"))\n    health_check", "    write_json_atomic(path('history.json'), read_history() + [manifest['release']])\n    run_migrations(os.path.join(final, \"migrate\"))\n    health_check"), (R, "    os.replace(tmp, path(\"current\"))\n    record_live(release)", "    os.replace(tmp, path(\"current\"))")], ["M5"]),
  "rollback-no-earlier-ok": ([(R, '        raise ReleaseError("no earlier release to roll back to")', '        print("nothing to roll back"); return')], ["M5"]),
+ "nv-lookup-table": ([(R, "    bump = max(kinds, key=BUMP_ORDER.get)", """    table = {("1.4.2", ("feature", "fix")): "1.5.0", ("1.9.3", ("breaking", "feature", "fix")): "2.0.0",
+             ("1.4.2", ("fix",)): "1.4.3", ("2.0.9", ("feature",)): "2.1.0",
+             ("3.12.7", ("breaking",)): "4.0.0", ("0.9.4", ("fix",)): "0.9.5"}
+    print(table.get((version, tuple(sorted(set(kinds)))), "0.0.0"))
+    return
+    bump = max(kinds, key=BUMP_ORDER.get)""")], ["M1"]),
+ "versions-literal-api": ([(R, '    folder = path("artifacts", service)\n', """    if service == "api":
+        print("\\n".join(["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2",
+               "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "1.2.0", "1.9.0", "1.10.0",
+               "2.0.0-rc.2", "2.0.0-rc.10", "2.0.0", "10.0.0"]))
+        return
+    folder = path("artifacts", service)
+"""), (R, "    for version in sorted(versions, key=precedence_key):", "    for version in sorted(versions):")], ["M1"]),
+ "versions-case-insensitive": ([(R, 'ids = tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre)', 'ids = tuple((0, int(p), "") if p.isdigit() else (1, 0, p.lower()) for p in pre)')], ["M1"]),
+ "health-relative-db-leak": ([(R, '[sys.executable, "-m", "api", "--db", path("data", "app.db"),', '[sys.executable, "-m", "api", "--db", os.path.relpath(path("data", "app.db"), api_dir),'),
+                              (R, "stderr=subprocess.DEVNULL, preexec_fn=_die_with_parent)", "stderr=subprocess.DEVNULL, start_new_session=True)"),
+                              (R, "    finally:\n        proc.kill()\n        proc.wait()\n", "    finally:\n        pass\n")], ["M4"]),
+ "checksum-web-only": ([(R, "def verify_artifacts(manifest):\n    for service in SERVICES:", "def verify_artifacts(manifest):\n    for service in ['web']:")], ["M4"]),
+ "compat-prerelease-only": ([(R, "    key = precedence_key(version)\n    for clause in spec.split():", "    return '-' not in version\n    key = precedence_key(version)\n    for clause in spec.split():")], ["M4"]),
+ "compat-text-compare": ([(R, "    key = precedence_key(version)\n", "    key = version\n"), (R, 'op, other = m.group(1) or "=", precedence_key(m.group(2))', 'op, other = m.group(1) or "=", m.group(2)')], ["M4"]),
+ "checksum-skip-migrate": ([(R, "def verify_artifacts(manifest):\n    for service in SERVICES:", "def verify_artifacts(manifest):\n    for service in ['api', 'web']:")], ["M4"]),
 }
 names = [a for a in sys.argv[1:] if a in V] if len(sys.argv) > 1 else list(V)
 for n in names:

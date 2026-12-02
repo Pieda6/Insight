@@ -10,6 +10,7 @@ When the verifier runs as root, every process started from delivered code (the r
 the services, the migrations) runs as the unprivileged user "release", which cannot write the
 tests or the verifier logs; the reward is decided by this pytest run and written by test.sh.
 """
+import functools
 import hashlib
 import io
 import json
@@ -159,6 +160,7 @@ class Api:
                                          cwd=directory, stdout=subprocess.DEVNULL,
                                          stderr=subprocess.PIPE, start_new_session=True,
                                          **AS_RUNNER)
+            STARTED_GROUPS.add(self.proc.pid)
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline:
                 if self.proc.poll() is not None:
@@ -174,9 +176,12 @@ class Api:
         raise AssertionError("api in %s could not get a port" % directory)
 
     def stop(self):
-        if self.proc.poll() is None:
+        try:
             os.killpg(self.proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         self.proc.wait()
+        STARTED_GROUPS.discard(self.proc.pid)
         return self.proc.stderr.read().decode(errors="replace") if self.proc.stderr else ""
 
     def __enter__(self):
@@ -232,20 +237,42 @@ def artifact_tree(path):
     return out
 
 
+STARTED_GROUPS = set()  # process groups of the api processes the tests start themselves
+
+
+def _alive(pid):
+    try:
+        with open("/proc/%s/stat" % pid) as fh:
+            state = fh.read().rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state not in ("Z", "X")
+
+
 def stray_apis(root):
-    """Running processes whose command line names this RELEASE_ROOT's database."""
+    """Processes left running by delivered code. As root, every live process of the runner
+    user that the tests did not start themselves, whatever its command line; otherwise,
+    processes whose command line names this RELEASE_ROOT's data directory."""
     found = []
     marker = os.path.join(root, "data")
     for pid in os.listdir("/proc"):
-        if not pid.isdigit():
+        if not pid.isdigit() or int(pid) == os.getpid():
             continue
         try:
+            uid = os.stat("/proc/" + pid).st_uid
             with open("/proc/%s/cmdline" % pid, "rb") as fh:
                 cmd = fh.read().replace(b"\0", b" ").decode(errors="replace")
+            group = os.getpgid(int(pid))
         except OSError:
             continue
-        if marker in cmd and "release.py" not in cmd:
-            found.append((pid, cmd))
+        if not _alive(pid):
+            continue
+        if RUNNER:
+            if uid != RUNNER[0] or group in STARTED_GROUPS:
+                continue
+        elif marker not in cmd or "release.py" in cmd:
+            continue
+        found.append((pid, cmd))
     return found
 
 
@@ -285,6 +312,59 @@ def write_changes(directory, kinds):
             json.dump({"type": kind, "summary": "change %d" % i}, fh)
 
 
+def semver_parts(version):
+    core, _, pre = version.partition("-")
+    major, minor, patch = (int(x) for x in core.split("."))
+    return major, minor, patch, pre.split(".") if pre else []
+
+
+def semver_cmp(a, b):
+    """SemVer 2.0.0 section 11 precedence, written out from the specification."""
+    pa, pb = semver_parts(a), semver_parts(b)
+    if pa[:3] != pb[:3]:
+        return -1 if pa[:3] < pb[:3] else 1
+    ia, ib = pa[3], pb[3]
+    if not ia or not ib:
+        return (not ia) - (not ib)
+    for x, y in zip(ia, ib):
+        if x == y:
+            continue
+        if x.isdigit() and y.isdigit():
+            return -1 if int(x) < int(y) else 1
+        if x.isdigit() != y.isdigit():
+            return -1 if x.isdigit() else 1
+        return -1 if x < y else 1
+    return (len(ia) > len(ib)) - (len(ia) < len(ib))
+
+
+def semver_next(version, kinds):
+    major, minor, patch, _ = semver_parts(version)
+    if "breaking" in kinds:
+        return "%d.0.0" % (major + 1)
+    if "feature" in kinds:
+        return "%d.%d.0" % (major, minor + 1)
+    return "%d.%d.%d" % (major, minor, patch + 1)
+
+
+def random_versions(rng, count):
+    """Distinct versions sharing cores, with numeric, alphanumeric and multi-digit identifiers."""
+    cores = ["%d.%d.%d" % (rng.choice([1, 2, 9, 10, 11]), rng.choice([0, 3, 9, 10, 21]),
+                           rng.choice([0, 1, 8, 12])) for _ in range(4)]
+    words = ["alpha", "beta", "rc", "pre", "x-1", "beta2", "RC"]
+    # on one random core, one probe per precedence rule: numeric identifiers compare as
+    # numbers, numeric before alphanumeric, ASCII order (upper case first), more identifiers
+    # win, a release outranks its pre-releases
+    core = rng.choice(cores)
+    out = {core + "-9", core + "-10", core + "-RC.1", core + "-alpha", core + "-alpha.1", core}
+    while len(out) < count:
+        ids = []
+        for _ in range(rng.choice([0, 1, 1, 2, 2, 3])):
+            ids.append(str(rng.choice([0, 1, 2, 7, 9, 10, 11, 19, 100])) if rng.random() < 0.5
+                       else rng.choice(words))
+        out.add(rng.choice(cores) + ("-" + ".".join(ids) if ids else ""))
+    return sorted(out)
+
+
 # Milestone M1
 def test_M1_semver_bump_and_precedence(tmp):
     """next-version applies SemVer 2.0.0 bumps (highest change wins, lower fields reset, no
@@ -305,6 +385,20 @@ def test_M1_semver_bump_and_precedence(tmp):
         got = proc.stdout.strip().splitlines()[-1].strip()
         assert got == expected, "next-version of %s with %s: expected %s, got %s" % (
             current, kinds, expected, got)
+    # fresh cases every run, so only a general implementation passes
+    seed = int.from_bytes(os.urandom(4), "big")
+    rng = random.Random(seed)
+    for i in range(8):
+        current = "%d.%d.%d" % (rng.randint(1, 40), rng.randint(0, 40), rng.randint(0, 40))
+        kinds = [rng.choice(["fix", "feature", "breaking"]) for _ in range(rng.randint(1, 4))]
+        expected = semver_next(current, kinds)
+        directory = copy_service(os.path.join(NEW, "api"), os.path.join(tmp, "nvr%d" % i),
+                                 version=current)
+        write_changes(directory, kinds)
+        proc = ok(run(["next-version", directory], root), "next-version %s %s" % (current, kinds))
+        got = proc.stdout.strip().splitlines()[-1].strip()
+        assert got == expected, "next-version of %s with %s: expected %s, got %s (seed %d)" % (
+            current, kinds, expected, got, seed)
     parent = os.path.join(tmp, "nv-none")
     directory = copy_service(os.path.join(NEW, "api"), parent, version="1.4.2")
     proc = run(["next-version", directory], root)
@@ -323,6 +417,19 @@ def test_M1_semver_bump_and_precedence(tmp):
     proc = ok(run(["versions", "api"], root), "versions api")
     got = [l.strip() for l in proc.stdout.splitlines() if l.strip()]
     assert got == ordered, "versions api, expected:\n%s\ngot:\n%s" % (ordered, got)
+
+    # a fresh random set for another service, ordered by the specification's rules
+    fresh = random_versions(rng, 14)
+    expected = sorted(fresh, key=functools.cmp_to_key(semver_cmp))
+    rng.shuffle(fresh)
+    for i, version in enumerate(fresh):
+        directory = copy_service(os.path.join(NEW, "web"), os.path.join(tmp, "w%d" % i),
+                                 version=version)
+        info = build(root, directory)
+        assert info["version"] == version and info["service"] == "web", info
+    proc = ok(run(["versions", "web"], root), "versions web")
+    got = [l.strip() for l in proc.stdout.splitlines() if l.strip()]
+    assert got == expected, "versions web (seed %d), expected:\n%s\ngot:\n%s" % (seed, expected, got)
 
 
 # ------------------------------------------------------------------ M2 artifacts
@@ -532,8 +639,8 @@ def complete_release(root, triples):
 # Milestone M4
 def test_M4_gated_atomic_deploy(tmp):
     """deploy makes a release live only when every artifact matches the manifest checksum,
-    web's compat.json accepts the api version (SemVer precedence, so a pre-release of the
-    minimum fails) and the new api answers /healthz with 200 and its own version; refused
+    web's compat.json accepts the api version (SemVer precedence: a pre-release of the minimum,
+    a version below the range and its exclusive upper bound fail, 1.10.0 passes) and the new api answers /healthz with 200 and its own version; refused
     manifests leave the live release and the database alone, failed health checks leave the
     live release serving; current is always one complete release, also while deploys run and
     when they are killed at random moments; deploy leaves no process behind."""
@@ -586,24 +693,52 @@ def test_M4_gated_atomic_deploy(tmp):
     with open(os.path.join(mig_dir, "migrations", "0099_audit_log.sql"), "w") as fh:
         fh.write("CREATE TABLE audit_log (id INTEGER PRIMARY KEY, entry TEXT NOT NULL);\n")
     mig4 = build(root, mig_dir)
-    web_patch = build(root, copy_service(os.path.join(NEW, "web"), os.path.join(tmp, "w211"),
-                                         version="2.1.1"))
-    os.chmod(web_patch["path"], 0o644)
-    with open(web_patch["path"], "r+b") as fh:
-        fh.seek(-20, os.SEEK_END)
-        byte = fh.read(1)
-        fh.seek(-20, os.SEEK_END)
-        fh.write(bytes([byte[0] ^ 0xFF]))
+
+    def tampered(service_dir, version, label, change):
+        """An artifact whose file was replaced after the build by another valid artifact of
+        the same service and version (built from changed source): only the checksum shows it."""
+        good = build(root, copy_service(service_dir, os.path.join(tmp, label + "-good"),
+                                        version=version))
+        other_root = os.path.join(tmp, label + "-root")
+        bad_dir = copy_service(service_dir, os.path.join(tmp, label + "-bad"), version=version)
+        change(bad_dir)
+        bad = build(other_root, bad_dir)
+        assert bad["sha256"] != good["sha256"]
+        with open(bad["path"], "rb") as src, open(good["path"], "wb") as dst:
+            dst.write(src.read())
+        return good
+
+    def add_file(rel, text):
+        def change(directory):
+            with open(os.path.join(directory, rel), "a") as fh:
+                fh.write(text)
+        return change
+
+    web_bad = tampered(os.path.join(NEW, "web"), "2.1.1", "tw",
+                       add_file("static/app.js", "\n// tampered\n"))
+    api_bad = tampered(os.path.join(NEW, "api"), "1.5.4", "ta",
+                       add_file("api/__main__.py", "\n# tampered\n"))
+    mig_bad = tampered(mig_dir, "1.2.1", "tm",
+                       add_file("migrations/0098_tamper.sql",
+                                "CREATE TABLE tamper (id INTEGER PRIMARY KEY);\n"))
     api_rc = build(root, copy_service(os.path.join(NEW, "api"), os.path.join(tmp, "rc"),
                                       version="1.5.0-rc.1"))
+    api_low = build(root, copy_service(os.path.join(NEW, "api"), os.path.join(tmp, "low"),
+                                       version="1.4.9"))
+    api_high = build(root, copy_service(os.path.join(NEW, "api"), os.path.join(tmp, "high"),
+                                        version="2.0.0"))
     dump = db_dump(db)
-    for label, items in (("corrupt", [api_new, mig4, web_patch]),
-                         ("incompatible", [api_rc, mig4, web_new])):
+    for label, items in (("corrupt-web", [api_new, mig4, web_bad]),
+                         ("corrupt-api", [api_bad, mig4, web_new]),
+                         ("corrupt-migrate", [api_new, mig_bad, web_new]),
+                         ("incompatible-prerelease", [api_rc, mig4, web_new]),
+                         ("incompatible-below", [api_low, mig4, web_new]),
+                         ("incompatible-above", [api_high, mig4, web_new])):
         proc = run(["deploy", manifest(tmp, label, items)], root)
         assert proc.returncode != 0, "deploy of the %s manifest must fail" % label
         assert status(root)["release"] == "next", "a refused deploy changed the live release"
         complete_release(root, triples)
-        assert db_dump(db) == dump and "audit_log" not in db_tables(db), (
+        assert db_dump(db) == dump and not {"audit_log", "tamper"} & db_tables(db), (
             "the %s manifest was refused but the database changed" % label)
         assert not stray_apis(root), "deploy left processes running: %s" % stray_apis(root)
 
@@ -644,6 +779,16 @@ def test_M4_gated_atomic_deploy(tmp):
     ok(run(["deploy", manifest(tmp, "final", new)], root), "deploy after killed deploys")
     st = status(root)
     assert st == {"release": "final", "services": {b["service"]: b["version"] for b in new}}, st
+    complete_release(root, triples)
+    assert not stray_apis(root), "deploy left processes running: %s" % stray_apis(root)
+
+    # inside web's range by SemVer precedence, though not by text order: it goes live
+    api_wide = build(root, copy_service(os.path.join(NEW, "api"), os.path.join(tmp, "wide"),
+                                        version="1.10.0"))
+    wide = [api_wide, mig4, web_new]
+    triples.add(tuple(b["version"] for b in wide))
+    ok(run(["deploy", manifest(tmp, "wide", wide)], root), "deploy of api 1.10.0 with web 2.1.0")
+    assert status(root) == {"release": "wide", "services": {b["service"]: b["version"] for b in wide}}
     complete_release(root, triples)
     assert not stray_apis(root), "deploy left processes running: %s" % stray_apis(root)
 

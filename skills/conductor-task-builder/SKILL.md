@@ -91,3 +91,9 @@ Work as an autonomous senior engineer, end to end, for every new task:
 - conductor_design_figures (C1, blocking): after any test change, grep task_design.md and
   task.toml for every figure the change touched (uids, counts, versions). Run 2 failed only
   because task_design.md still named uid 65534 after the test switched owners.
+- AVA run 3 (blocking): fixed test inputs invite lookup tables. Draw fresh random cases every
+  run, compute the expected answer with the spec's rules written out in the test, and add one
+  probe per rule so every wrong comparator is caught on every seed (check over 3000 seeds).
+  Gate checks need one failing case per input (tamper each artifact with another VALID
+  archive, not a byte flip that extraction would catch anyway) and both sides of each range.
+  Detect leftover processes by the runner uid, not by command-line substrings.
