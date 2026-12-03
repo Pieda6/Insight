@@ -12,4 +12,5 @@ RUN useradd --system --no-create-home --shell /usr/sbin/nologin release && \
     useradd --system --no-create-home --shell /usr/sbin/nologin release2
 
 COPY . /tests/
-RUN mkdir -p /app /logs/verifier
+# only root reads the tests (the store's admin token is derived from them)
+RUN chmod -R go-rwx /tests && mkdir -p /app /logs/verifier

@@ -147,3 +147,12 @@ Work as an autonomous senior engineer, end to end, for every new task:
   both as outcomes (republish leaves the release complete; rollback fails when going back
   would break the intact-release rule), check them in M2 and M5, and add one variant each.
   Lesson: extend the class of trap that already discriminates, as stated postconditions.
+- Run 3 (rubric FAIL, anti_cheat_robustness): the verifier started its store with
+  `--admin-token X` on argv. /proc/<pid>/cmdline is world-readable, so delivered code could
+  send the admin header and skip every fault. Fix: pass secrets to root-run fixtures through
+  the environment (/proc/<pid>/environ is owner-only), derive the token from the test file
+  (no os.urandom, EV-20) and `chmod -R go-rwx /tests` in tests/Dockerfile and test.sh. Prove it
+  with a cheat that scans cmdline, environ and the test files: it must fail locked and pass
+  with /tests readable (control). Also check every hard check is near-certain: a probabilistic
+  fault test let a no-op-id tool pass M4 by luck; add a phase where the trap is all but sure
+  to fire (20 rollbacks through 50 percent faults).

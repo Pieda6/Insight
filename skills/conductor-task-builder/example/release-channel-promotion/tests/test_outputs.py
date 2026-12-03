@@ -7,8 +7,9 @@ milestone, six in all (test_M1 .. test_M6): versions, publishing, promotion rule
 concurrency, ambiguous store failures, rollback, killed commands.
 
 When the verifier runs as root, the delivered tool runs as the unprivileged user "release",
-which cannot write the tests or the verifier logs; the reward is decided by this pytest run and
-written by test.sh.
+which cannot read the tests or write the verifier logs; the store's admin token is derived
+from this file and passed in the store's environment, so the tool cannot bypass the faults. The
+reward is decided by this pytest run and written by test.sh.
 """
 import base64
 import functools
@@ -34,7 +35,10 @@ APP = os.environ.get("APP_DIR", "/app")
 TOOL = os.path.join(APP, "relctl", "relctl.py")
 STORE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "store")
 PY = sys.executable
-TOKEN = "verifier-admin"
+# The admin token is derived from this file, which only root can read in the verifier image,
+# and reaches the store through its environment (unreadable by other users), never argv.
+with open(os.path.abspath(__file__), "rb") as _fh:
+    TOKEN = hashlib.sha256(b"store admin " + _fh.read()).hexdigest()
 CMD_TIMEOUT = 300
 RUN_AS = os.environ.get("RELEASE_RUN_AS", "release")
 
@@ -100,12 +104,13 @@ class Store:
     def __init__(self, page_size=100, fault_rate=0.0, seed=0, delay_ms=0, short_pages=False):
         for _ in range(5):
             self.port = free_port()
-            args = [PY, "-m", "store", "--port", str(self.port), "--admin-token", TOKEN,
+            args = [PY, "-m", "store", "--port", str(self.port),
                     "--page-size", str(page_size), "--fault-rate", str(fault_rate),
                     "--seed", str(seed), "--delay-ms", str(delay_ms)]
             if short_pages:
                 args.append("--short-pages")
             self.proc = subprocess.Popen(args, cwd=STORE_DIR, stdout=subprocess.DEVNULL,
+                                         env=dict(os.environ, STORE_ADMIN_TOKEN=TOKEN),
                                          stderr=subprocess.PIPE, start_new_session=True)
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline and self.proc.poll() is None:
@@ -567,7 +572,8 @@ class Model:
 def test_M4_ambiguous_failures_change_once(tmp):
     """Through a store that answers 503, drops connections before and after carrying out
     writes and is slow, every promote and rollback takes effect exactly once and exits 0
-    exactly when it took effect; concurrent commands through that store lose nothing."""
+    exactly when it took effect; concurrent commands through that store lose nothing; 20
+    rollbacks in a row through a store failing half of all requests each count once."""
     with Store(fault_rate=0.35, seed=11, delay_ms=5) as store:
         versions = ["2.%d.0" % i for i in range(12)]
         for v in versions:
@@ -615,6 +621,26 @@ def test_M4_ambiguous_failures_change_once(tmp):
         assert sorted(e["version"] for e in added if e["action"] == "promote") == promoted_ok, (
             "promotions that exited 0: %s, recorded: %s" % (promoted_ok, summary(added)))
         check_registry(store.dump())
+
+    # 20 rollbacks one at a time through a store that fails half of all requests: an answer
+    # lost after a rollback was carried out must not lead to a second rollback
+    with Store(fault_rate=0.5, seed=13, delay_ms=2) as store:
+        versions = ["6.0.%d" % i for i in range(21)]
+        model = Model()
+        for v in versions:
+            plant(store, "vault", v, {"app.py": "vault %s\n" % v})
+            ok(relctl(store, "promote", "vault", v, "dev"), "promote vault %s" % v)
+            model.promote(v)
+        for step in range(20):
+            proc = relctl(store, "rollback", "vault", "dev")
+            model.rollback()
+            assert proc.returncode == 0, "rollback %d of vault dev failed:\n%s" % (step + 1, proc.stderr[-1500:])
+            doc = store.channel("vault", "dev")
+            assert summary(doc["history"]) == summary(model.history), (
+                "after rollback %d, vault dev history is\n%s\nexpected\n%s" % (
+                    step + 1, summary(doc["history"][21:]), summary(model.history[21:])))
+        assert relctl(store, "rollback", "vault", "dev").returncode != 0, "nothing is left to roll back"
+        assert store.channel("vault", "dev")["version"] == "6.0.0"
 
 
 # ------------------------------------------------------------------ M5 rollback

@@ -17,6 +17,7 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import random
 import socket
 import threading
@@ -221,7 +222,7 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--delay-ms", type=int, default=0)
     parser.add_argument("--short-pages", action="store_true")
-    parser.add_argument("--admin-token", default="")
+    parser.add_argument("--admin-token", default=os.environ.get("STORE_ADMIN_TOKEN", ""))
     args = parser.parse_args()
     Handler.store = Store(args.page_size, args.fault_rate, args.seed, args.delay_ms,
                           args.short_pages, args.admin_token)

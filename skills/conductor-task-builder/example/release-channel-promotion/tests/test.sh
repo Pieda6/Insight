@@ -11,6 +11,8 @@ mkdir -p /logs/verifier
 chown root:root /logs/verifier 2>/dev/null || true
 chmod 755 /logs/verifier 2>/dev/null || true
 chmod -R a+rX /app 2>/dev/null || true
+# only root reads the tests: the store's admin token is derived from them
+[ "$(id -u)" -eq 0 ] && chmod -R go-rwx /tests 2>/dev/null || true
 cd /tests
 python3 -m pytest test_outputs.py --ctrf /logs/verifier/ctrf.json -rA
 rc=$?

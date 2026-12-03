@@ -49,7 +49,7 @@
 | Phase | P3 |
 | From workstream milestone | M4 |
 | The ask | With 503 answers, connections dropped before or after writes and slow answers, each promote and rollback takes effect exactly once and exits 0 exactly when it took effect; concurrent commands through that store lose nothing. |
-| Pass criteria | 27 promotes and rollbacks run one at a time through a store with 35 percent faults: after each, the exit code and the channel's full history equal a model of serial execution; then 10 promotions and 4 rollbacks at once through the same store: the rollbacks recorded equal those that exited 0 and the promotions recorded equal those that exited 0, and the history replays. |
+| Pass criteria | 27 promotes and rollbacks run one at a time through a store with 35 percent faults: after each, the exit code and the channel's full history equal a model of serial execution; then 10 promotions and 4 rollbacks at once through the same store: the rollbacks recorded equal those that exited 0 and the promotions recorded equal those that exited 0, and the history replays; then 20 rollbacks in a row over 21 promotions through a store failing half of all requests each exit 0 and add exactly one entry, ending at 6.0.0. |
 | Easily missed | Retrying a rollback without recognising that its first attempt landed (two rollbacks recorded), treating a 412 after a lost answer as failure, or reporting failure when the answer to an applied write was lost. |
 | Test | test_M4_ambiguous_failures_change_once |
 
